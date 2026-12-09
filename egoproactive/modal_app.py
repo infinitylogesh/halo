@@ -99,30 +99,26 @@ def _wait_healthy(proc, port: int = 8000, timeout_s: int = 1200) -> None:
 
 
 @app.function(image=vllm_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600, cpu=16, memory=65536)
-def eval_job(adapter: str = "", models: str = "base,ep", modes: str = "tf,free", seeds: str = "0",
-             split: str = "eval", limit_videos: int = 0, tag: str = "run", lora_rank: int = 32,
-             temperature: float = 0.0) -> dict:
-    """Serve the base (and the adapter at ``adapter``, a checkpoint folder on the volume) and score each on a split."""
+def eval_job(adapter: str = "", runs: str = "", tag: str = "run", lora_rank: int = 32) -> dict:
+    """Serve the base (and the adapter at ``adapter``, a checkpoint folder on the volume) and run a list of scorings.
+    ``runs`` is JSON: [{"name", "model": "base"|"ep", "mode": "tf"|"free", "split", "seed", "extra": "<more flags>"}]."""
     import json
 
     proc = subprocess.Popen(_serve_command(adapter, lora_rank))
     out = {}
     try:
         _wait_healthy(proc)
-        for model in [m for m in models.split(",") if m and (m != ADAPTER_NAME or adapter)]:
-            served = BASE_MODEL if model == "base" else ADAPTER_NAME
-            for mode in modes.split(","):
-                for seed in seeds.split(","):
-                    prefix = f"/mnt/halo/eval/{tag}/{split}_{model}_{mode}_s{seed}"
-                    cmd = ["python3", "/opt/egoproactive/eval_policy.py", "--model", served, "--mode", mode,
-                           "--seed", seed, "--split", split, "--chunks", "/mnt/halo/data/ep_chunks.jsonl",
-                           "--frames_root", "/mnt/halo/data/frames_ep", "--out", prefix,
-                           "--temperature", str(temperature)]
-                    if limit_videos:
-                        cmd += ["--limit_videos", str(limit_videos)]
-                    print("+", " ".join(cmd), flush=True)
-                    if subprocess.run(cmd).returncode == 0:
-                        out[f"{model}_{mode}_s{seed}"] = json.load(open(prefix + ".summary.json"))
+        for run in json.loads(runs):
+            served = BASE_MODEL if run.get("model", "ep") == "base" or not adapter else ADAPTER_NAME
+            prefix = f"/mnt/halo/eval/{tag}/{run['name']}"
+            cmd = ["python3", "/opt/egoproactive/eval_policy.py", "--model", served, "--mode", run.get("mode", "free"),
+                   "--seed", str(run.get("seed", 0)), "--split", run.get("split", "eval"),
+                   "--chunks", "/mnt/halo/data/ep_chunks.jsonl", "--frames_root", "/mnt/halo/data/frames_ep",
+                   "--out", prefix, *shlex.split(run.get("extra", ""))]
+            print("+", " ".join(cmd), flush=True)
+            if subprocess.run(cmd).returncode == 0:
+                out[run["name"]] = json.load(open(prefix + ".summary.json"))
+            volume.commit()
     finally:
         proc.terminate()
         volume.commit()
@@ -168,12 +164,18 @@ class Policy:
 
 @app.local_entrypoint()
 def evaluate(adapter: str = "", models: str = "base,ep", modes: str = "tf,free", seeds: str = "0",
-             split: str = "eval", limit_videos: int = 0, tag: str = "run", temperature: float = 0.0):
+             split: str = "eval", tag: str = "run", extra: str = "", runs: str = ""):
+    """Score models x modes x seeds on a split, or pass ``runs`` (JSON, see eval_job) for anything else."""
     import json
 
-    res = eval_job.remote(adapter, models, modes, seeds, split, limit_videos, tag, 32, temperature)
-    keys = ("macro_f1", "macro_f1_ci95", "macro_f1_window", "speak_rate", "precision", "recall", "lines_per_min",
-            "repeat_rate", "malformed", "n", "mean_latency_s", "mean_prompt_tokens", "wall_seconds")
+    if not runs:
+        runs = json.dumps([{"name": f"{split}_{m}_{mode}_s{s}", "model": m, "mode": mode, "split": split, "seed": int(s),
+                            "extra": extra}
+                           for m in models.split(",") if m == "base" or adapter
+                           for mode in modes.split(",") for s in seeds.split(",")])
+    res = eval_job.remote(adapter, runs, tag)
+    keys = ("macro_f1", "macro_f1_ci95", "speak_rate", "precision", "recall", "lines_per_min", "repeat_rate",
+            "suppressed", "malformed", "n", "mean_latency_s", "wall_seconds")
     for name, s in res.items():
         print(name, json.dumps({k: s.get(k) for k in keys}))
     if res:

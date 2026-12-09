@@ -57,6 +57,42 @@ def user_text(row, history, first_t):
     return "\n".join(lines)
 
 
+STOPWORDS = set("a an and are as at be but by do for from get go got grab have in into is it its just let lets make "
+                "now of on or so some take that the then there this those time to up with you your youre".split())
+
+
+def stems(text):
+    """Content words of a line as 4-letter stems: enough to tell that two lines name the same step."""
+    words = "".join(c.lower() if c.isalnum() else " " for c in text.replace("'", "").replace("\u2019", "")).split()
+    return {w[:4] for w in words if w not in STOPWORDS and len(w) > 2}
+
+
+def already_said(line, earlier, threshold=0.4, min_shared=3):
+    """True when one of the earlier lines shares at least ``min_shared`` content stems with the line, and at least
+    ``threshold`` of the shorter line's. Two lines that only name the same object do not match."""
+    a = stems(line)
+    for e in earlier:
+        b = stems(e)
+        shared = len(a & b)
+        if shared >= min_shared and shared / min(len(a), len(b)) >= threshold:
+            return True
+    return False
+
+
+def own_history_row(row, own, frames_root, image_root, n_frames, span_s, max_history):
+    """A row whose "what you already said" lines are the model's OWN lines from a free-running rollout, not the
+    reference's. The target stays the reference decision for this moment, except that a reference line the model
+    already said (in any earlier line of its rollout) becomes silence: it must not say a step twice, and when its
+    own lines ran ahead of the video it has to go by the frames."""
+    out = build_row(row, frames_root, image_root, n_frames, span_s, max_history, history=own)
+    repeat = bool(row["label"] and already_said(row["answer"], [h["text"] for h in own]))
+    if repeat:
+        out["messages"][-1]["content"][0]["text"] = "$silent$"
+        out["label"] = 0
+    out["history_source"], out["target_changed"] = "own", repeat
+    return out
+
+
 def build_row(row, frames_root, image_root, n_frames, span_s, max_history, history=None):
     fps, n = frame_info(frames_root, row["video_id"])
     idx = recent_frames(fps, n, row["end"], n_frames, span_s)
@@ -87,9 +123,13 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--n_frames", type=int, default=8)
     ap.add_argument("--span_s", type=float, default=8.0)
-    ap.add_argument("--max_history", type=int, default=4)
+    ap.add_argument("--max_history", type=int, default=50,
+                    help="earlier lines shown, most recent last (round 1 trained with 4)")
     ap.add_argument("--limit_videos", type=int, default=0)
     ap.add_argument("--frame_list", default=None, help="also write the frame files the rows use, one per line")
+    ap.add_argument("--rollouts", nargs="*", default=[],
+                    help="free-running outputs of eval_policy.py on this split: write rows with the model's own "
+                         "lines as the history instead of the reference's (one set of rows per file)")
     a = ap.parse_args()
 
     rows = [r for r in map(json.loads, open(a.chunks)) if r["split"] == a.split]
@@ -100,19 +140,37 @@ def main():
         rows = [r for r in rows if r["video_id"] in set(vids)]
     rows.sort(key=lambda r: (r["video_id"], r["chunk"]))
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
-    used, n_speak = set(), 0
+    used, n_speak, n_changed, n_out = set(), 0, 0, 0
+    kw = dict(frames_root=a.frames_root, image_root=a.image_root, n_frames=a.n_frames, span_s=a.span_s,
+              max_history=a.max_history)
     with open(a.out, "w") as fh:
-        for r in rows:
-            out = build_row(r, a.frames_root, a.image_root, a.n_frames, a.span_s, a.max_history)
-            n_speak += r["label"]
+        def emit(out):
+            nonlocal n_speak, n_changed, n_out
+            n_speak += out["label"]
+            n_changed += bool(out.pop("target_changed", False))  # every rows file keeps the same columns
+            out.pop("history_source", None)
+            n_out += 1
             for part in out["messages"][1]["content"]:
                 if part["type"] == "image":
                     used.add(os.path.relpath(part["image"], a.image_root))
             fh.write(json.dumps(out, ensure_ascii=False) + "\n")
+
+        if not a.rollouts:
+            for r in rows:
+                emit(build_row(r, **kw))
+        for path in a.rollouts:
+            said = {}
+            for d in map(json.loads, open(path)):
+                if d["pred"]:
+                    said.setdefault(d["video_id"], []).append({"chunk": d["chunk"], "t": d["t"], "text": d["line"]})
+            for r in rows:
+                own = [{"t": s["t"], "text": s["text"]} for s in said.get(r["video_id"], []) if s["chunk"] < r["chunk"]]
+                emit(own_history_row(r, own, **kw))
     if a.frame_list:
         with open(a.frame_list, "w") as fh:
             fh.write("\n".join(sorted(used)) + "\n")
-    print(f"{a.split}: {len(vids)} videos, {len(rows)} rows, {n_speak / max(1, len(rows)):.1%} speak, {len(used)} frames -> {a.out}")
+    print(f"{a.split}: {len(vids)} videos, {n_out} rows, {n_speak / max(1, n_out):.1%} speak, "
+          f"{n_changed} targets made silent as already said, {len(used)} frames -> {a.out}")
 
 
 if __name__ == "__main__":

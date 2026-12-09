@@ -166,6 +166,7 @@ def summarize(recs, mode, minutes):
     out["lines_per_min"] = round(len(spoke) / max(1e-9, minutes), 3)
     out["repeat_rate"] = round(sum(r["repeat"] for r in spoke) / max(1, len(spoke)), 4)
     out["malformed"] = sum(not r["well_formed"] for r in recs)
+    out["suppressed"] = sum(bool(r.get("suppressed")) for r in recs)
     out["n"], out["videos"], out["label_speak_rate"] = len(recs), len(by_video), round(sum(r["label"] for r in recs) / len(recs), 4)
     for d in sorted({r["domain"] for r in recs}):
         sub = {v: rs for v, rs in by_video.items() if rs[0]["domain"] == d}
@@ -189,9 +190,14 @@ def main():
     ap.add_argument("--max_tokens", type=int, default=64)
     ap.add_argument("--n_frames", type=int, default=8)
     ap.add_argument("--span_s", type=float, default=8.0)
-    ap.add_argument("--max_history", type=int, default=4)
+    ap.add_argument("--max_history", type=int, default=50,
+                    help="earlier lines shown; match what the model was trained with (round 1: 4)")
     ap.add_argument("--limit_videos", type=int, default=0)
     ap.add_argument("--workers", type=int, default=32)
+    ap.add_argument("--suppress_repeats", action="store_true",
+                    help="free mode: a line that repeats one of the model's own earlier lines is held back (silence)")
+    ap.add_argument("--frames_from", default="own", choices=["own", "other"],
+                    help="other: show frames from a far moment of the same video (how much does the model use them?)")
     ap.add_argument("--out", required=True, help="path prefix: OUT.jsonl and OUT.summary.json")
     a = ap.parse_args()
 
@@ -220,9 +226,18 @@ def main():
         own, recs = [], []
         for r in by_video[v]:
             hist = r["history"] if a.mode == "tf" else own
-            text = client.chat(to_request(build_row(r, history=list(hist), **kw)), seed=a.seed)
+            row = build_row(r, history=list(hist), **kw)
+            if a.frames_from == "other":
+                rows_v = by_video[v]
+                far = build_row(rows_v[(r["chunk"] + max(3, len(rows_v) // 2)) % len(rows_v)], history=[], **kw)
+                images = [p for p in far["messages"][1]["content"] if p["type"] == "image"]
+                row["messages"][1]["content"] = images + [p for p in row["messages"][1]["content"] if p["type"] != "image"]
+            text = client.chat(to_request(row), seed=a.seed)
             rec = record(r, text, hist)
             rec["repeat"] = bool(rec["pred"] and is_repeat(rec["line"], [d["text"] for d in own]))
+            rec["suppressed"] = bool(a.suppress_repeats and rec["repeat"])
+            if rec["suppressed"]:
+                rec["pred"], rec["repeat"] = 0, False
             recs.append(rec)
             if rec["pred"]:
                 own.append({"t": r["end"], "text": rec["line"]})

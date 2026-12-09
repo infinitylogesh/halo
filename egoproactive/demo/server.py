@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from build_rows import SYSTEM_PROMPT, user_text  # noqa: E402
+from eval_policy import is_repeat  # noqa: E402
 
 ARGS = None
 POLICY = {}
@@ -47,7 +48,13 @@ def decide(payload):
     out = policy(ARGS.adapter).decide.remote(messages, model=payload.get("model", "ep"))
     line = (out["text"] or "").strip().split("\n")[0].strip()
     speak = line.startswith("$interrupt$") and bool(line[len("$interrupt$"):].strip())
-    return {"speak": speak, "line": line[len("$interrupt$"):].strip() if speak else "", "raw": out["text"],
+    said = line[len("$interrupt$"):].strip() if speak else ""
+    # A line the model already said is held back: checked against everything said in this session, not only the
+    # last lines the prompt shows.
+    held = bool(speak and payload.get("hold_repeats", True) and is_repeat(said, [h["text"] for h in payload.get("history", [])]))
+    if held:
+        speak = False
+    return {"speak": speak, "line": said if speak else "", "held_back": said if held else "", "raw": out["text"],
             "model": out["model"], "seconds": round(time.time() - t0, 2), "server_seconds": out["server_seconds"],
             "prompt_tokens": out.get("prompt_tokens")}
 
@@ -135,7 +142,7 @@ def main():
     ap.add_argument("--videos", default="", help="folder of held-out H.264 .mp4 files named <video_id>.mp4")
     ap.add_argument("--chunks", default="", help="ep_chunks.jsonl, for each video's request and reference lines")
     ap.add_argument("--n_frames", type=int, default=8)
-    ap.add_argument("--max_history", type=int, default=4)
+    ap.add_argument("--max_history", type=int, default=50, help="earlier lines shown (round 1 was trained with 4)")
     ap.add_argument("--port", type=int, default=8770)
     ARGS = ap.parse_args()
     print(f"demo on http://localhost:{ARGS.port}  (adapter: {ARGS.adapter or 'none, base model only'})", flush=True)
