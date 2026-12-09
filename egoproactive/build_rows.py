@@ -16,6 +16,7 @@ Image parts carry the path the TRAINING job reads, so --image_root names where t
 """
 
 import argparse
+import collections
 import json
 import os
 
@@ -38,6 +39,28 @@ SYSTEM_PROMPT_SEE = (
     "what you already said.\n"
     "Answer with exactly two lines:\n$see$<what the user is doing now>\n$silent$ or $interrupt$<your sentence>"
 )
+
+
+# Round 6 format: between what it sees and what it decides, the model checks its most recent line against the
+# frames. The check is what lets it notice a line that was not followed and answer it.
+SYSTEM_PROMPT_CHECK = (
+    "You are a proactive coach on smart glasses. You watch the user's first-person video while they do a hands-on "
+    "task. After each short segment, write three lines. First, what the user is doing in the latest frames. Second, "
+    "a check of your most recent line against that: followed, underway, not yet (they are still on an earlier "
+    "step), not followed (they are doing something else) or nothing pending. Third, stay silent or say one short, "
+    "concrete sentence. Speak when a step ends or the next one is about to start, when a tip helps the current "
+    "step, or when something is going wrong. If your line was not followed, say what to do to get back to the "
+    "step. Do not repeat a step that is done or underway.\n"
+    "Answer with exactly three lines:\n$see$<what the user is doing now>\n"
+    "$check$<followed | underway | not yet | not followed | nothing pending>: <why>\n"
+    "$silent$ or $interrupt$<your sentence>"
+)
+CHECK_WORDS = {"followed": "followed", "underway": "underway", "not_yet": "not yet", "not_followed": "not followed",
+               "no_action": "nothing pending", "nothing_pending": "nothing pending"}
+
+
+def check_text(status, reason):
+    return f"{CHECK_WORDS[status]}: {' '.join((reason or '').split())}".rstrip(": ") if reason else CHECK_WORDS[status]
 
 
 def frame_info(frames_root, video_id):
@@ -69,7 +92,7 @@ def user_text(row, history, first_t):
     return "\n".join(lines)
 
 
-def user_text_see(row, history, seen, first_t, max_history):
+def user_text_see(row, history, seen, first_t, max_history, check=False):
     """The round-3 user text: one entry per earlier decision, what was seen and, where a line was said, the line."""
     said = {round(h["t"], 1): h["text"] for h in history}
     entries = []
@@ -85,7 +108,11 @@ def user_text_see(row, history, seen, first_t, max_history):
         lines += entries
     else:
         lines.append("Nothing has happened yet: this is your first look.")
-    lines.append("Now write $see$ and what the user is doing, then on a new line $silent$ or $interrupt$<sentence>.")
+    if check:
+        lines.append("Now write $see$ and what the user is doing, then $check$ and how they responded to your most "
+                     "recent line, then $silent$ or $interrupt$<sentence>, each on its own line.")
+    else:
+        lines.append("Now write $see$ and what the user is doing, then on a new line $silent$ or $interrupt$<sentence>.")
     return "\n".join(lines)
 
 
@@ -111,6 +138,33 @@ def already_said(line, earlier, threshold=0.4, min_shared=3):
     return False
 
 
+def checked_own_row(row, own, own_check, ref_check, second, kw, seen, obs):
+    """A round-6 own-history row, or None when no line can be given for a line that was not followed.
+
+    ``own_check`` is the teacher's label for the model's most recent line, ``ref_check`` its label at the same
+    moment for the reference coach's most recent line, ``second`` a second model's look at a not-followed row.
+    "Not followed" needs both first labels to agree that the user has left the task, and the second model too:
+    when the user is doing what the reference coach asked, the model's own line was early, which is "not yet".
+    A line that was not followed is answered: with the reference coach's line if it speaks now, else with the
+    second model's. A reference line the model already said is skipped only when that step is done or underway."""
+    status, reason = own_check["status"], own_check.get("reason", "")
+    if status == "not_followed" and (ref_check or {}).get("status") != "not_followed":
+        status = "not_yet"
+    if status == "not_followed" and second and second.get("status") in CHECK_WORDS and second["status"] != "not_followed":
+        status, reason = second["status"], second.get("reason") or reason
+    target, changed = row, False
+    if status == "not_followed":
+        if not row["label"]:
+            if not (second and second.get("line")):
+                return None
+            target, changed = dict(row, label=1, answer=second["line"]), True
+    elif row["label"] and status in ("followed", "underway") and already_said(row["answer"], [h["text"] for h in own]):
+        target, changed = dict(row, label=0, answer=""), True
+    out = build_row(target, history=own, seen=seen, obs=obs, check=check_text(status, reason), **kw)
+    out["history_source"], out["target_changed"], out["check_status"] = "own", changed, status
+    return out
+
+
 def own_history_row(row, own, frames_root, image_root, n_frames, span_s, max_history, seen=None, obs=None):
     """A row whose "what you already said" lines are the model's OWN lines from a free-running rollout, not the
     reference's. The target stays the reference decision for this moment, except that a reference line the model
@@ -123,9 +177,11 @@ def own_history_row(row, own, frames_root, image_root, n_frames, span_s, max_his
     return out
 
 
-def build_row(row, frames_root, image_root, n_frames, span_s, max_history, history=None, seen=None, obs=None):
+def build_row(row, frames_root, image_root, n_frames, span_s, max_history, history=None, seen=None, obs=None,
+              check=None):
     """``seen`` (the observations at the earlier decisions, [{t, text}]) switches the row to the round-3 format, where
-    the answer starts with ``$see$<obs>``: what the user is doing in these frames."""
+    the answer starts with ``$see$<obs>``: what the user is doing in these frames. ``check`` (the text after
+    ``$check$``) adds the round-6 line between the two."""
     fps, n = frame_info(frames_root, row["video_id"])
     idx = recent_frames(fps, n, row["end"], n_frames, span_s)
     history = row["history"] if history is None else history
@@ -135,9 +191,9 @@ def build_row(row, frames_root, image_root, n_frames, span_s, max_history, histo
         system = SYSTEM_PROMPT
         text = user_text(row, history[-max_history:] if max_history else [], idx[0] / fps)
     else:
-        system = SYSTEM_PROMPT_SEE
-        text = user_text_see(row, history, seen, idx[0] / fps, max_history)
-        answer = f"$see${obs or ''}\n{answer}"
+        system = SYSTEM_PROMPT_SEE if check is None else SYSTEM_PROMPT_CHECK
+        text = user_text_see(row, history, seen, idx[0] / fps, max_history, check=check is not None)
+        answer = f"$see${obs or ''}\n" + (f"$check${check}\n" if check is not None and obs is not None else "") + answer
     return {
         "messages": [
             {"role": "system", "content": [{"type": "text", "text": system}]},
@@ -175,6 +231,12 @@ def main():
                     help="with --rollouts and --narrations: the earlier observations in the prompt are the rollout's "
                          "own $see$ notes, which can be stale or wrong, not the narrations. The observation to write "
                          "now stays the narration, so the frames decide and not the notes")
+    ap.add_argument("--checks", default="",
+                    help="label_checks.py labels for the reference coach's lines: write round-6 rows, which check the "
+                         "most recent line against the frames before deciding")
+    ap.add_argument("--own_checks", nargs="*", default=[], help="with --rollouts: the labels for each rollout's own lines")
+    ap.add_argument("--second", nargs="*", default=[], help="with --rollouts: label_checks.py confirm output per rollout")
+    ap.add_argument("--repeat_not_followed", type=int, default=1, help="write each not-followed row this many times")
     a = ap.parse_args()
 
     rows = [r for r in map(json.loads, open(a.chunks)) if r["split"] == a.split]
@@ -186,6 +248,7 @@ def main():
     rows.sort(key=lambda r: (r["video_id"], r["chunk"]))
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
     used, n_speak, n_changed, n_out = set(), 0, 0, 0
+    statuses, dropped = collections.Counter(), collections.Counter()
     kw = dict(frames_root=a.frames_root, image_root=a.image_root, n_frames=a.n_frames, span_s=a.span_s,
               max_history=a.max_history)
     with open(a.out, "w") as fh:
@@ -194,6 +257,8 @@ def main():
             n_speak += out["label"]
             n_changed += bool(out.pop("target_changed", False))  # every rows file keeps the same columns
             out.pop("history_source", None)
+            if a.checks:
+                statuses[out.setdefault("check_status", "")] += 1
             n_out += 1
             for part in out["messages"][1]["content"]:
                 if part["type"] == "image":
@@ -214,7 +279,26 @@ def main():
             seen = [{"t": t, "text": narr[(r["video_id"], k)]} for k, t in times[r["video_id"]] if k < r["chunk"]]
             return {"seen": seen, "obs": narr[(r["video_id"], r["chunk"])]}
 
-        if not a.rollouts:
+        def load(path):
+            return {(d["video_id"], d["chunk"]): d for d in map(json.loads, open(path)) if "status" in d}
+
+        def emit_n(out):
+            for _ in range(a.repeat_not_followed if out.get("check_status") == "not_followed" else 1):
+                emit(dict(out))
+
+        checks = load(a.checks) if a.checks else {}
+        if a.checks and not a.narrations:
+            raise SystemExit("--checks needs --narrations: a round-6 row states what it sees before the check")
+        if not a.rollouts and a.checks:
+            for r in rows:
+                c = checks.get((r["video_id"], r["chunk"]))
+                if c is None or (c["status"] == "not_followed" and not r["label"]):
+                    dropped[("no label" if c is None else "not followed, reference silent")] += 1
+                    continue  # the reference coach waits in silence there: no example of answering the line
+                out = build_row(r, **kw, **see(r), check=check_text(c["status"], c.get("reason", "")))
+                out["check_status"] = c["status"]
+                emit_n(out)
+        elif not a.rollouts:
             for r in rows:
                 emit(build_row(r, **kw, **see(r)))
         for path in a.rollouts:
@@ -224,6 +308,9 @@ def main():
                     said.setdefault(d["video_id"], []).append({"chunk": d["chunk"], "t": d["t"], "text": d["line"]})
                 if d.get("seen"):
                     notes.setdefault(d["video_id"], []).append({"chunk": d["chunk"], "t": d["t"], "text": d["seen"]})
+            i = a.rollouts.index(path)
+            own_labels = load(a.own_checks[i]) if a.checks else {}
+            second = load(a.second[i]) if a.checks and len(a.second) > i else {}
             if a.own_notes and not (a.narrations and notes):
                 raise SystemExit(f"--own_notes needs --narrations and a rollout with $see$ notes: {path}")
             for r in rows:
@@ -232,12 +319,25 @@ def main():
                 if a.own_notes:
                     ctx["seen"] = [{"t": s["t"], "text": s["text"]} for s in sorted(notes.get(r["video_id"], []), key=lambda s: s["chunk"])
                                    if s["chunk"] < r["chunk"]]
-                emit(own_history_row(r, own, **kw, **ctx))
+                if not a.checks:
+                    emit(own_history_row(r, own, **kw, **ctx))
+                    continue
+                key = (r["video_id"], r["chunk"])
+                if key not in own_labels:
+                    dropped["no label"] += 1
+                    continue
+                out = checked_own_row(r, own, own_labels[key], checks.get(key), second.get(key), kw, ctx["seen"], ctx["obs"])
+                if out is None:
+                    dropped["not followed, no line to say"] += 1
+                    continue
+                emit_n(out)
     if a.frame_list:
         with open(a.frame_list, "w") as fh:
             fh.write("\n".join(sorted(used)) + "\n")
     print(f"{a.split}: {len(vids)} videos, {n_out} rows, {n_speak / max(1, n_out):.1%} speak, "
           f"{n_changed} targets made silent as already said, {len(used)} frames -> {a.out}")
+    if a.checks:
+        print(f"checks: {dict(statuses.most_common())}; dropped: {dict(dropped)}")
 
 
 if __name__ == "__main__":

@@ -18,8 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from build_rows import SYSTEM_PROMPT, SYSTEM_PROMPT_SEE, user_text, user_text_see  # noqa: E402
-from eval_policy import is_repeat, parse, parse_seen  # noqa: E402
+from build_rows import SYSTEM_PROMPT, SYSTEM_PROMPT_CHECK, SYSTEM_PROMPT_SEE, user_text, user_text_see  # noqa: E402
+from eval_policy import is_repeat, parse, parse_check, parse_seen  # noqa: E402
 
 ARGS = None
 POLICY = {}
@@ -39,11 +39,12 @@ def decide(payload):
     row = {"query": payload["query"], "end": float(payload["now"])}
     first_t = float(payload.get("first_t", max(0.0, row["end"] - 8.0)))
     if ARGS.see:  # round-3 format: what was seen and said at every earlier decision
-        text = user_text_see(row, payload.get("history", []), payload.get("seen", []), first_t, ARGS.max_history)
+        text = user_text_see(row, payload.get("history", []), payload.get("seen", []), first_t, ARGS.max_history,
+                             check=ARGS.check)
     else:
         text = user_text(row, payload.get("history", [])[-ARGS.max_history:], first_t)
     messages = [
-        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT_SEE if ARGS.see else SYSTEM_PROMPT}]},
+        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT_CHECK if ARGS.check else SYSTEM_PROMPT_SEE if ARGS.see else SYSTEM_PROMPT}]},
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": f}} for f in frames]
          + [{"type": "text", "text": text}]},
     ]
@@ -58,6 +59,7 @@ def decide(payload):
         speak = False
     return {"speak": speak, "line": said if speak else "", "held_back": said if held else "", "raw": out["text"],
             "seen": parse_seen(out["text"]) if ARGS.see else None,
+            "check": ": ".join(x for x in parse_check(out["text"]) if x).replace("_", " ") if ARGS.check else None,
             "model": out["model"], "seconds": round(time.time() - t0, 2), "server_seconds": out["server_seconds"],
             "prompt_tokens": out.get("prompt_tokens")}
 
@@ -160,8 +162,10 @@ def main():
     ap.add_argument("--n_frames", type=int, default=8)
     ap.add_argument("--max_history", type=int, default=50, help="earlier lines shown (round 1 was trained with 4)")
     ap.add_argument("--see", action="store_true", help="the adapter writes $see$<what it sees> before deciding (round 3)")
+    ap.add_argument("--check", action="store_true", help="and a $check$ of its most recent line (round 6); implies --see")
     ap.add_argument("--port", type=int, default=8770)
     ARGS = ap.parse_args()
+    ARGS.see = ARGS.see or ARGS.check
     print(f"demo on http://localhost:{ARGS.port}  (adapter: {ARGS.adapter or 'none, base model only'})", flush=True)
     ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler).serve_forever()
 

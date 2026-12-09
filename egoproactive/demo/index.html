@@ -26,6 +26,7 @@ button:disabled{opacity:.5;cursor:default}
 .ev.model{background:var(--modelbg);border-color:#d5d2f3}.ev.ref{background:var(--refbg);border-color:#c5e3d5}
 .ev.sil{color:var(--muted);padding:3px 10px;font-size:12px;border-style:dashed}
 .ev.saw{color:var(--muted);padding:3px 10px;font-size:12px;border-color:transparent;background:#f1f2ee}
+.ev.chk{color:#7a4b00;padding:3px 10px;font-size:12px;border-color:transparent;background:#fbf1dc}
 .who{font-size:11px;font-weight:600;margin-right:6px}.model .who{color:var(--model)}.ref .who{color:var(--ref)}
 .now{background:var(--model);color:#fff;border-radius:10px;padding:10px 12px;margin-top:10px;font-size:17px;min-height:46px}
 .now.idle{background:#eceee9;color:var(--muted);font-size:14px}
@@ -59,7 +60,7 @@ canvas{display:none}
    <div class="m"><div class="k">Lines per minute</div><div class="v" id="s_lpm">–</div></div>
    <div class="m"><div class="k">Seconds per decision</div><div class="v" id="s_lat">–</div></div>
   </div>
-  <div class="legend">Purple: what the model said. Green: the reference coach's lines for this video, shown as their time passes. Dashed: the model stayed silent. Grey: what the model says it sees, when it was trained to say so.</div>
+  <div class="legend">Purple: what the model said. Green: the reference coach's lines for this video, shown as their time passes. Dashed: the model stayed silent. Grey: what the model says it sees, when it was trained to say so. Amber: its check of whether its last line was followed.</div>
   <div class="feed" id="feed"></div>
  </div>
 </div></div>
@@ -72,7 +73,7 @@ function status(msg,cls){const e=$("status");e.textContent=msg;e.className="stat
 function clock(){return cur&&cur.kind==="camera"?(performance.now()-t0)/1000:vid.currentTime}
 function add(kind,t,text){const f=$("feed"),e=document.createElement("div");e.className="ev "+kind;
  const ts=document.createElement("span");ts.className="t";ts.textContent=fmt(t);e.append(ts);
- if(kind==="sil"){e.append(document.createTextNode(text||"silent"))}else if(kind==="saw"){e.append(document.createTextNode("saw: "+text))}else{const w=document.createElement("span");w.className="who";w.textContent=kind==="model"?"Model":"Reference";e.append(w,document.createTextNode(text))}
+ if(kind==="sil"){e.append(document.createTextNode(text||"silent"))}else if(kind==="saw"){e.append(document.createTextNode("saw: "+text))}else if(kind==="chk"){e.append(document.createTextNode("check: "+text))}else{const w=document.createElement("span");w.className="who";w.textContent=kind==="model"?"Model":"Reference";e.append(w,document.createTextNode(text))}
  f.prepend(e)}
 function stats(){$("s_dec").textContent=nDec;$("s_lines").textContent=nLines;const mins=(clock()-startClock)/60;
  $("s_lpm").textContent=mins>0.2?(nLines/mins).toFixed(1):"–";$("s_lat").textContent=nDec?(latSum/nDec).toFixed(1):"–"}
@@ -88,6 +89,7 @@ async function decide(now){busy=true;const fs=pick(now);
   const d=await r.json();if(d.error)throw new Error(d.error);
   nDec++;latSum+=d.seconds;
   if(typeof d.seen==="string"){seen.push({t:now,text:d.seen});add("saw",now,d.seen||"(no observation)")}
+  if(typeof d.check==="string"&&d.check){add("chk",now,d.check)}
   if(d.speak){nLines++;history.push({t:now,text:d.line});add("model",now,d.line);$("now").className="now";$("now").textContent=d.line;say(d.line)}
   else if(d.held_back){nHeld++;add("sil",now,"held back a repeat: "+d.held_back)}else add("sil",now);
   status(`Last decision at ${fmt(now)} took ${d.seconds.toFixed(1)} s (${d.server_seconds.toFixed(1)} s in the model)`+(skipped?` · ${skipped} ticks skipped while waiting`:""));stats()}

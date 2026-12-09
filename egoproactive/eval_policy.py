@@ -153,6 +153,29 @@ def auc(scores, labels):
     return wins / (len(pos) * len(neg))
 
 
+CHECK_STATUS = {"followed": "followed", "underway": "underway", "not yet": "not_yet", "not followed": "not_followed",
+                "nothing pending": "nothing_pending"}
+
+
+def parse_check(text):
+    """(status, reason) of a round-6 answer's $check$ line; status is "" when there is none or it names no label."""
+    for ln in (text or "").split("\n"):
+        if ln.strip().startswith("$check$"):
+            body = ln.strip()[len("$check$"):].strip()
+            head, _, reason = body.partition(":")
+            return CHECK_STATUS.get(head.strip().lower(), ""), reason.strip()[:200]
+    return "", ""
+
+
+def before_decision(text):
+    """The lines of an answer that come before its decision line, to keep when the decision is replaced."""
+    lines = (text or "").strip().split("\n")
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].strip().startswith(("$silent$", "$interrupt$")):
+            return "".join(ln + "\n" for ln in lines[:i])
+    return "".join(ln + "\n" for ln in lines if ln.strip().startswith(("$see$", "$check$")))
+
+
 def f1_counts(tp, fp, fn, tn):
     f_pos = 2 * tp / max(1, 2 * tp + fp + fn)
     f_neg = 2 * tn / max(1, 2 * tn + fp + fn)
@@ -219,6 +242,18 @@ def summarize(recs, mode, minutes):
     out["suppressed"] = sum(bool(r.get("suppressed")) for r in recs)
     if any("seen" in r for r in recs):
         out["no_observation"] = sum(not r.get("seen") for r in recs)
+    if any("check" in r for r in recs):
+        by = {}
+        for r in recs:
+            by.setdefault(r["check"] or "none", []).append(r)
+        out["checks"] = {k: {"n": len(v), "speaks": round(sum(r["pred"] for r in v) / len(v), 3)} for k, v in sorted(by.items())}
+        ref = [r for r in recs if r.get("check_ref")]
+        if ref:  # against the teacher's labels, which only fit when the history is the reference coach's (tf)
+            out["check_agreement"] = round(sum(r["check"] == r["check_ref"] for r in ref) / len(ref), 4)
+            nf = [r for r in ref if r["check_ref"] == "not_followed"]
+            said = [r for r in ref if r["check"] == "not_followed"]
+            out["check_not_followed"] = {"labelled": len(nf), "found": sum(r["check"] == "not_followed" for r in nf),
+                                         "claimed": len(said)}
     out["n"], out["videos"], out["label_speak_rate"] = len(recs), len(by_video), round(sum(r["label"] for r in recs) / len(recs), 4)
     for d in sorted({r["domain"] for r in recs}):
         sub = {v: rs for v, rs in by_video.items() if rs[0]["domain"] == d}
@@ -253,6 +288,10 @@ def main():
     ap.add_argument("--see", action="store_true",
                     help="the round-3 format: the model writes $see$<what it sees> before its decision, and the "
                          "prompt shows the earlier observations (its own when free-running)")
+    ap.add_argument("--check", action="store_true",
+                    help="the round-6 format: a $check$ line on the most recent line between $see$ and the decision")
+    ap.add_argument("--check_labels", default="",
+                    help="label_checks.py labels for this split's reference lines: in tf mode, score the model's checks")
     ap.add_argument("--narrations", default="",
                     help="with --see in tf mode: the reference observations shown for the earlier decisions")
     ap.add_argument("--n_frames", type=int, default=8)
@@ -298,6 +337,13 @@ def main():
     narr = {}
     if a.see and a.narrations:
         narr = {(d["video_id"], d["chunk"]): d["narration"] for d in map(json.loads, open(a.narrations))}
+    a.see = a.see or a.check
+    check_labels = {}
+    if a.check_labels:
+        check_labels = {(d["video_id"], d["chunk"]): d["status"].replace("no_action", "nothing_pending")
+                        for d in map(json.loads, open(a.check_labels)) if "status" in d}
+    if a.see and a.narrations and not narr:
+        narr = {(d["video_id"], d["chunk"]): d["narration"] for d in map(json.loads, open(a.narrations))}
     if a.see and a.mode == "tf" and not narr:
         sys.exit("--see in tf mode needs --narrations for the earlier observations")
 
@@ -309,6 +355,8 @@ def main():
             if a.see:
                 ref_seen = [{"t": x["end"], "text": narr.get((v, x["chunk"]), "")} for x in by_video[v] if x["chunk"] < r["chunk"]]
                 see = {"seen": ref_seen if a.mode == "tf" else list(own_seen), "obs": ""}
+                if a.check:
+                    see["check"] = ""
             row = build_row(r, history=list(hist), **kw, **see)
             if a.frames_from == "other":
                 rows_v = by_video[v]
@@ -319,16 +367,20 @@ def main():
             text, logprobs = client.chat(request, seed=a.seed)
             p = p_interrupt(logprobs)
             if a.threshold is not None and p is not None and (p >= a.threshold) != bool(parse(text)[0]):
-                seen_line = f"$see${parse_seen(text)}\n" if a.see else ""
+                kept = before_decision(text) if a.see else ""
                 if p >= a.threshold:  # the threshold says speak where the greedy answer was silence: get the line
-                    text, _ = client.chat(request, seed=a.seed, prefill=seen_line + "$interrupt$")
+                    text, _ = client.chat(request, seed=a.seed, prefill=kept + "$interrupt$")
                 else:
-                    text = seen_line + "$silent$"
+                    text = kept + "$silent$"
             rec = record(r, text, hist)
             rec["p_interrupt"] = None if p is None else round(p, 4)
             if a.see:
                 rec["seen"] = parse_seen(text)
                 own_seen.append({"t": r["end"], "text": rec["seen"]})
+            if a.check:
+                rec["check"], rec["check_reason"] = parse_check(text)
+                if a.mode == "tf" and check_labels:
+                    rec["check_ref"] = check_labels.get((v, r["chunk"]), "")
             rec["repeat"] = bool(rec["pred"] and is_repeat(rec["line"], [d["text"] for d in own]))
             rec["suppressed"] = bool(a.suppress_repeats and rec["repeat"])
             if rec["suppressed"]:

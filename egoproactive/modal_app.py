@@ -183,6 +183,7 @@ def evaluate(adapter: str = "", models: str = "base,ep", modes: str = "tf,free",
     res = eval_job.remote(adapter, runs, tag, 32, image_tokens, frames)
     keys = ("macro_f1", "macro_f1_ci95", "speak_rate", "precision", "recall", "repeat_rate", "auc", "best_threshold",
             "macro_f1_best_threshold", "threshold", "no_probability", "no_observation", "malformed", "n",
+            "checks", "check_agreement", "check_not_followed",
             "mean_latency_s")
     for name, s in res.items():
         print(name, json.dumps({k: s.get(k) for k in keys}))
