@@ -77,7 +77,7 @@ function add(kind,t,text){const f=$("feed"),e=document.createElement("div");e.cl
 function stats(){$("s_dec").textContent=nDec;$("s_lines").textContent=nLines;const mins=(clock()-startClock)/60;
  $("s_lpm").textContent=mins>0.2?(nLines/mins).toFixed(1):"–";$("s_lat").textContent=nDec?(latSum/nDec).toFixed(1):"–"}
 function capture(){if(!running||vid.readyState<2||(cur.kind!=="camera"&&vid.paused))return;
- const w=vid.videoWidth,h=vid.videoHeight;if(!w)return;const s=672/Math.max(w,h),cw=Math.round(w*Math.min(1,s)),ch=Math.round(h*Math.min(1,s));
+ const w=vid.videoWidth,h=vid.videoHeight;if(!w)return;const s=960/Math.max(w,h),cw=Math.round(w*Math.min(1,s)),ch=Math.round(h*Math.min(1,s));
  cv.width=cw;cv.height=ch;cv.getContext("2d").drawImage(vid,0,0,cw,ch);const t=clock();
  frames.push({t,url:cv.toDataURL("image/jpeg",0.8)});frames=frames.filter(f=>f.t>t-12)}
 function pick(now){const c=frames.filter(f=>f.t>now-8&&f.t<=now+1e-3);if(c.length<=8)return c;const st=(c.length-1)/7;return Array.from({length:8},(_,i)=>c[Math.round(i*st)])}

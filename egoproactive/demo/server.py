@@ -107,16 +107,29 @@ class Handler(BaseHTTPRequestHandler):
                 if rng and rng.startswith("bytes="):
                     a, _, b = rng[6:].partition("-")
                     start, end = int(a or 0), int(b) if b else size - 1
-                with open(path, "rb") as fh:
-                    fh.seek(start)
-                    data = fh.read(end - start + 1)
+                    # A ranged answer carries at most 1 MB: the player asks again for the rest. Sending a whole
+                    # full-resolution video per request kept this process too busy to pass decisions on in time.
+                    end = min(end, size - 1, start + (1 << 20) - 1)
                 self.send_response(206 if rng else 200)
                 self.send_header("Content-Type", "video/mp4")
                 self.send_header("Accept-Ranges", "bytes")
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-                self.send_header("Content-Length", str(len(data)))
+                if rng:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Content-Length", str(end - start + 1))
                 self.end_headers()
-                return self.wfile.write(data)
+                with open(path, "rb") as fh:
+                    fh.seek(start)
+                    left = end - start + 1
+                    while left > 0:
+                        data = fh.read(min(left, 1 << 16))
+                        if not data:
+                            break
+                        try:
+                            self.wfile.write(data)
+                        except (BrokenPipeError, ConnectionResetError):  # the player dropped this request
+                            break
+                        left -= len(data)
+                return None
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
