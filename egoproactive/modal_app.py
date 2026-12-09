@@ -7,6 +7,7 @@ The jobs run the Halo that the image holds at /workspace; this folder is copied 
 scripts here are the checkout's own. Data, caches and checkpoints live on the Modal volume `halo-ep` at /mnt/halo.
 """
 
+import json
 import shlex
 import subprocess
 from pathlib import Path
@@ -73,9 +74,12 @@ vllm_image = (
 )
 
 
-def _serve_command(adapter: str, lora_rank: int, port: int = 8000) -> list[str]:
+def _serve_command(adapter: str, lora_rank: int, port: int = 8000, image_tokens: int = 0) -> list[str]:
+    """``image_tokens``: Gemma 4's vision tokens per image (70, 140, 280, 560 or 1120); 0 keeps the model's 280."""
     cmd = ["vllm", "serve", BASE_MODEL, "--port", str(port), "--max-model-len", "8192",
            "--limit-mm-per-prompt", '{"image": 16}', "--gpu-memory-utilization", "0.90"]
+    if image_tokens:
+        cmd += ["--mm-processor-kwargs", json.dumps({"max_soft_tokens": image_tokens})]
     if adapter:
         cmd += ["--enable-lora", "--max-lora-rank", str(lora_rank), "--lora-modules", f"{ADAPTER_NAME}={adapter}"]
     return cmd
@@ -99,12 +103,13 @@ def _wait_healthy(proc, port: int = 8000, timeout_s: int = 1200) -> None:
 
 
 @app.function(image=vllm_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600, cpu=16, memory=65536)
-def eval_job(adapter: str = "", runs: str = "", tag: str = "run", lora_rank: int = 32) -> dict:
+def eval_job(adapter: str = "", runs: str = "", tag: str = "run", lora_rank: int = 32, image_tokens: int = 0,
+             frames: str = "frames_ep") -> dict:
     """Serve the base (and the adapter at ``adapter``, a checkpoint folder on the volume) and run a list of scorings.
     ``runs`` is JSON: [{"name", "model": "base"|"ep", "mode": "tf"|"free", "split", "seed", "extra": "<more flags>"}]."""
     import json
 
-    proc = subprocess.Popen(_serve_command(adapter, lora_rank))
+    proc = subprocess.Popen(_serve_command(adapter, lora_rank, image_tokens=image_tokens))
     out = {}
     try:
         _wait_healthy(proc)
@@ -113,7 +118,7 @@ def eval_job(adapter: str = "", runs: str = "", tag: str = "run", lora_rank: int
             prefix = f"/mnt/halo/eval/{tag}/{run['name']}"
             cmd = ["python3", "/opt/egoproactive/eval_policy.py", "--model", served, "--mode", run.get("mode", "free"),
                    "--seed", str(run.get("seed", 0)), "--split", run.get("split", "eval"),
-                   "--chunks", "/mnt/halo/data/ep_chunks.jsonl", "--frames_root", "/mnt/halo/data/frames_ep",
+                   "--chunks", "/mnt/halo/data/ep_chunks.jsonl", "--frames_root", f"/mnt/halo/data/{frames}",
                    "--out", prefix, *shlex.split(run.get("extra", ""))]
             print("+", " ".join(cmd), flush=True)
             if subprocess.run(cmd).returncode == 0:
@@ -134,10 +139,11 @@ class Policy:
     stops ten minutes after its last call."""
 
     adapter: str = modal.parameter(default="")
+    image_tokens: int = modal.parameter(default=0)
 
     @modal.enter()
     def start(self):
-        self.proc = subprocess.Popen(_serve_command(self.adapter, 32))
+        self.proc = subprocess.Popen(_serve_command(self.adapter, 32, image_tokens=self.image_tokens))
         _wait_healthy(self.proc)
 
     @modal.method()
@@ -164,7 +170,8 @@ class Policy:
 
 @app.local_entrypoint()
 def evaluate(adapter: str = "", models: str = "base,ep", modes: str = "tf,free", seeds: str = "0",
-             split: str = "eval", tag: str = "run", extra: str = "", runs: str = ""):
+             split: str = "eval", tag: str = "run", extra: str = "", runs: str = "", image_tokens: int = 0,
+             frames: str = "frames_ep"):
     """Score models x modes x seeds on a split, or pass ``runs`` (JSON, see eval_job) for anything else."""
     import json
 
@@ -173,7 +180,7 @@ def evaluate(adapter: str = "", models: str = "base,ep", modes: str = "tf,free",
                             "extra": extra}
                            for m in models.split(",") if m == "base" or adapter
                            for mode in modes.split(",") for s in seeds.split(",")])
-    res = eval_job.remote(adapter, runs, tag)
+    res = eval_job.remote(adapter, runs, tag, 32, image_tokens, frames)
     keys = ("macro_f1", "macro_f1_ci95", "speak_rate", "precision", "recall", "repeat_rate", "auc", "best_threshold",
             "macro_f1_best_threshold", "threshold", "no_probability", "no_observation", "malformed", "n",
             "mean_latency_s")
