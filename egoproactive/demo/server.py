@@ -1,0 +1,146 @@
+"""Local server for the live demo: serves the page, builds each decision's prompt exactly as training did, and asks
+the model deployed on Modal (egoproactive/modal_app.py, class Policy) with your own Modal credentials.
+
+    modal deploy egoproactive/modal_app.py
+    python egoproactive/demo/server.py --adapter /mnt/halo/checkpoints/<run>/checkpoint-<n> \
+        --videos <folder of held-out .mp4 files> --chunks <ep_chunks.jsonl> --port 8770
+
+Open http://localhost:8770. The page streams a video file or the camera, keeps the last seconds of frames, and at
+each tick posts 8 frames with the request and the lines said so far. Nothing is stored.
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+from build_rows import SYSTEM_PROMPT, user_text  # noqa: E402
+
+ARGS = None
+POLICY = {}
+
+
+def policy(adapter):
+    import modal
+
+    if adapter not in POLICY:
+        POLICY[adapter] = modal.Cls.from_name("halo-egoproactive", "Policy")(adapter=adapter)
+    return POLICY[adapter]
+
+
+def decide(payload):
+    """payload: frames (JPEG data URLs, oldest first), query, now (s), first_t (s), history [{t, text}], model."""
+    frames = payload["frames"][-ARGS.n_frames:]
+    history = payload.get("history", [])[-ARGS.max_history:]
+    row = {"query": payload["query"], "end": float(payload["now"])}
+    text = user_text(row, history, float(payload.get("first_t", max(0.0, row["end"] - 8.0))))
+    messages = [
+        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": f}} for f in frames]
+         + [{"type": "text", "text": text}]},
+    ]
+    t0 = time.time()
+    out = policy(ARGS.adapter).decide.remote(messages, model=payload.get("model", "ep"))
+    line = (out["text"] or "").strip().split("\n")[0].strip()
+    speak = line.startswith("$interrupt$") and bool(line[len("$interrupt$"):].strip())
+    return {"speak": speak, "line": line[len("$interrupt$"):].strip() if speak else "", "raw": out["text"],
+            "model": out["model"], "seconds": round(time.time() - t0, 2), "server_seconds": out["server_seconds"],
+            "prompt_tokens": out.get("prompt_tokens")}
+
+
+def video_index():
+    """Held-out videos the page can replay, with the user's request and the reference lines for comparison."""
+    out = []
+    if not (ARGS.videos and ARGS.chunks and os.path.exists(ARGS.chunks)):
+        return out
+    by_video = {}
+    for r in map(json.loads, open(ARGS.chunks)):
+        by_video.setdefault(r["video_id"], []).append(r)
+    for name in sorted(os.listdir(ARGS.videos)):
+        vid = name[:-4]
+        if name.endswith(".mp4") and vid in by_video:
+            rows = sorted(by_video[vid], key=lambda r: r["chunk"])
+            out.append({"id": vid, "file": f"/videos/{name}", "task": rows[0].get("task", ""), "query": rows[0]["query"],
+                        "split": rows[0]["split"],
+                        "reference": [{"t": r["end"], "text": r["answer"]} for r in rows if r["label"]],
+                        "segments": [r["end"] for r in rows]})
+    return out
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path in ("/", "/index.html"):
+            return self._send(200, open(os.path.join(HERE, "index.html"), "rb").read(), "text/html; charset=utf-8")
+        if self.path == "/videos.json":
+            return self._send(200, video_index())
+        if self.path.startswith("/videos/") and ARGS.videos:
+            path = os.path.join(ARGS.videos, os.path.basename(self.path))
+            if os.path.exists(path):
+                size = os.path.getsize(path)
+                rng = self.headers.get("Range")
+                start, end = 0, size - 1
+                if rng and rng.startswith("bytes="):
+                    a, _, b = rng[6:].partition("-")
+                    start, end = int(a or 0), int(b) if b else size - 1
+                with open(path, "rb") as fh:
+                    fh.seek(start)
+                    data = fh.read(end - start + 1)
+                self.send_response(206 if rng else 200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                return self.wfile.write(data)
+        self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        if self.path == "/warm":  # one tiny request, so the page starts the video only once the model answers
+            try:
+                t0 = time.time()
+                policy(ARGS.adapter).decide.remote(
+                    [{"role": "user", "content": [{"type": "text", "text": "Reply with the word ready."}]}],
+                    model="base", max_tokens=4)
+                return self._send(200, {"seconds": round(time.time() - t0, 1)})
+            except Exception as e:  # noqa: BLE001
+                return self._send(500, {"error": f"{type(e).__name__}: {e}"[:400]})
+        if self.path != "/decide":
+            return self._send(404, {"error": "not found"})
+        try:
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self._send(200, decide(payload))
+        except Exception as e:  # noqa: BLE001
+            self._send(500, {"error": f"{type(e).__name__}: {e}"[:400]})
+
+
+def main():
+    global ARGS
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--adapter", default="", help="checkpoint folder on the Modal volume; empty serves the base only")
+    ap.add_argument("--videos", default="", help="folder of held-out H.264 .mp4 files named <video_id>.mp4")
+    ap.add_argument("--chunks", default="", help="ep_chunks.jsonl, for each video's request and reference lines")
+    ap.add_argument("--n_frames", type=int, default=8)
+    ap.add_argument("--max_history", type=int, default=4)
+    ap.add_argument("--port", type=int, default=8770)
+    ARGS = ap.parse_args()
+    print(f"demo on http://localhost:{ARGS.port}  (adapter: {ARGS.adapter or 'none, base model only'})", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

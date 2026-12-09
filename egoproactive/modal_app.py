@@ -129,6 +129,43 @@ def eval_job(adapter: str = "", models: str = "base,ep", modes: str = "tf,free",
     return out
 
 
+@app.cls(image=vllm_image, gpu="H100", volumes={"/mnt/halo": volume}, scaledown_window=600, timeout=3600, cpu=8,
+         memory=32768)
+@modal.concurrent(max_inputs=16)
+class Policy:
+    """The model behind the live demo: one decision per call. `modal deploy egoproactive/modal_app.py`, then call it
+    with the caller's own Modal credentials (no public address): egoproactive/demo/server.py does. The container
+    stops ten minutes after its last call."""
+
+    adapter: str = modal.parameter(default="")
+
+    @modal.enter()
+    def start(self):
+        self.proc = subprocess.Popen(_serve_command(self.adapter, 32))
+        _wait_healthy(self.proc)
+
+    @modal.method()
+    def decide(self, messages: list, model: str = ADAPTER_NAME, max_tokens: int = 64, temperature: float = 0.0) -> dict:
+        import json
+        import time
+        import urllib.request
+
+        served = BASE_MODEL if model == "base" or not self.adapter else ADAPTER_NAME
+        body = json.dumps({"model": served, "messages": messages, "max_tokens": max_tokens,
+                           "temperature": temperature}).encode()
+        t0 = time.time()
+        req = urllib.request.Request("http://localhost:8000/v1/chat/completions", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            out = json.loads(resp.read())
+        return {"text": out["choices"][0]["message"]["content"] or "", "model": served,
+                "server_seconds": round(time.time() - t0, 3), "prompt_tokens": out.get("usage", {}).get("prompt_tokens")}
+
+    @modal.exit()
+    def stop(self):
+        self.proc.terminate()
+
+
 @app.local_entrypoint()
 def evaluate(adapter: str = "", models: str = "base,ep", modes: str = "tf,free", seeds: str = "0",
              split: str = "eval", limit_videos: int = 0, tag: str = "run", temperature: float = 0.0):

@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EgoProactive live</title>
+<style>
+:root{--bg:#f5f6f2;--card:#fff;--ink:#1b1f1c;--muted:#5d665f;--line:#dbe0d9;--model:#4a46b0;--modelbg:#ecebfb;--ref:#1d6b4f;--refbg:#e3f1ea;--warn:#8a5a00;--warnbg:#fdf1d8;--bad:#a32d2d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
+.wrap{max-width:1280px;margin:0 auto;padding:18px 16px 50px}
+h1{font-size:21px;margin:0 0 2px}.sub{color:var(--muted);font-size:14px;margin:0 0 14px}
+.grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:16px}
+@media (max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-width:0}
+video{width:100%;max-height:52vh;object-fit:contain;background:#111;border-radius:8px;display:block}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+label{font-size:12px;color:var(--muted);display:block;margin-bottom:2px}
+select,input[type=text],button{font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:6px 10px;color:var(--ink)}
+input[type=text]{width:100%}
+button{cursor:pointer}button.go{background:var(--model);border-color:var(--model);color:#fff;font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.m{background:#f1f2ee;border-radius:8px;padding:8px 10px}.m .k{font-size:11px;color:var(--muted)}.m .v{font-size:19px;font-weight:600;font-variant-numeric:tabular-nums}
+.status{font-size:13px;color:var(--muted);margin-top:8px;min-height:1.4em}
+.status.warn{color:var(--warn)}.status.bad{color:var(--bad)}
+.feed{margin-top:10px;max-height:62vh;overflow:auto;display:flex;flex-direction:column;gap:6px}
+.ev{border-radius:10px;padding:8px 10px;font-size:14px;border:1px solid var(--line)}
+.ev .t{font:12px ui-monospace,Menlo,monospace;color:var(--muted);margin-right:6px}
+.ev.model{background:var(--modelbg);border-color:#d5d2f3}.ev.ref{background:var(--refbg);border-color:#c5e3d5}
+.ev.sil{color:var(--muted);padding:3px 10px;font-size:12px;border-style:dashed}
+.who{font-size:11px;font-weight:600;margin-right:6px}.model .who{color:var(--model)}.ref .who{color:var(--ref)}
+.now{background:var(--model);color:#fff;border-radius:10px;padding:10px 12px;margin-top:10px;font-size:17px;min-height:46px}
+.now.idle{background:#eceee9;color:var(--muted);font-size:14px}
+.legend{font-size:12px;color:var(--muted);margin-top:6px}
+canvas{display:none}
+</style></head><body><div class="wrap">
+<h1>EgoProactive live</h1>
+<p class="sub">A video or your camera streams in. Every few seconds the model sees the last 8 frames and decides to stay silent or say one line.</p>
+<div class="grid">
+ <div class="card">
+  <video id="vid" playsinline muted controls></video><canvas id="cv"></canvas>
+  <div class="row" style="align-items:flex-end">
+   <div style="flex:2;min-width:220px"><label for="src">Source</label><select id="src" style="width:100%"></select></div>
+   <div><label for="tick">Decide every</label><select id="tick"><option value="8">8 s (as trained)</option><option value="4">4 s</option><option value="2">2 s</option></select></div>
+   <div><label for="model">Model</label><select id="model"><option value="ep">Fine-tuned</option><option value="base">Base Gemma</option></select></div>
+  </div>
+  <div class="row"><div style="flex:1"><label for="query">The user's request</label><input type="text" id="query" placeholder="How do I make a BBQ chicken quesadilla?"></div></div>
+  <div class="row">
+   <button class="go" id="start">Start</button><button id="stop" disabled>Stop</button>
+   <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:14px;color:var(--ink)"><input type="checkbox" id="voice" checked>Speak lines aloud</label>
+   <input type="file" id="file" accept="video/*" hidden>
+  </div>
+  <div class="status" id="status">Pick a source and press Start. The first decision can take a few minutes while the model starts.</div>
+  <div class="now idle" id="now">Nothing said yet.</div>
+ </div>
+ <div class="card">
+  <div class="stats">
+   <div class="m"><div class="k">Decisions</div><div class="v" id="s_dec">0</div></div>
+   <div class="m"><div class="k">Lines spoken</div><div class="v" id="s_lines">0</div></div>
+   <div class="m"><div class="k">Lines per minute</div><div class="v" id="s_lpm">–</div></div>
+   <div class="m"><div class="k">Seconds per decision</div><div class="v" id="s_lat">–</div></div>
+  </div>
+  <div class="legend">Purple: what the model said. Green: the reference coach's lines for this video, shown as their time passes. Dashed: the model stayed silent.</div>
+  <div class="feed" id="feed"></div>
+ </div>
+</div></div>
+<script>
+const $=id=>document.getElementById(id), vid=$("vid"), cv=$("cv");
+let videos=[], cur=null, running=false, busy=false, frames=[], history=[], lastTick=-1e9, t0=0, stream=null, capTimer=null, loopTimer=null;
+let nDec=0, nLines=0, latSum=0, refShown=0, skipped=0, startClock=0;
+const fmt=t=>{const m=Math.floor(t/60),s=Math.floor(t%60);return m+":"+String(s).padStart(2,"0")};
+function status(msg,cls){const e=$("status");e.textContent=msg;e.className="status"+(cls?" "+cls:"")}
+function clock(){return cur&&cur.kind==="camera"?(performance.now()-t0)/1000:vid.currentTime}
+function add(kind,t,text){const f=$("feed"),e=document.createElement("div");e.className="ev "+kind;
+ const ts=document.createElement("span");ts.className="t";ts.textContent=fmt(t);e.append(ts);
+ if(kind==="sil"){e.append(document.createTextNode("silent"))}else{const w=document.createElement("span");w.className="who";w.textContent=kind==="model"?"Model":"Reference";e.append(w,document.createTextNode(text))}
+ f.prepend(e)}
+function stats(){$("s_dec").textContent=nDec;$("s_lines").textContent=nLines;const mins=(clock()-startClock)/60;
+ $("s_lpm").textContent=mins>0.2?(nLines/mins).toFixed(1):"–";$("s_lat").textContent=nDec?(latSum/nDec).toFixed(1):"–"}
+function capture(){if(!running||vid.readyState<2||(cur.kind!=="camera"&&vid.paused))return;
+ const w=vid.videoWidth,h=vid.videoHeight;if(!w)return;const s=672/Math.max(w,h),cw=Math.round(w*Math.min(1,s)),ch=Math.round(h*Math.min(1,s));
+ cv.width=cw;cv.height=ch;cv.getContext("2d").drawImage(vid,0,0,cw,ch);const t=clock();
+ frames.push({t,url:cv.toDataURL("image/jpeg",0.8)});frames=frames.filter(f=>f.t>t-12)}
+function pick(now){const c=frames.filter(f=>f.t>now-8&&f.t<=now+1e-3);if(c.length<=8)return c;const st=(c.length-1)/7;return Array.from({length:8},(_,i)=>c[Math.round(i*st)])}
+function say(text){if(!$("voice").checked||!("speechSynthesis" in window))return;const u=new SpeechSynthesisUtterance(text);u.rate=1.05;speechSynthesis.speak(u)}
+async function decide(now){busy=true;const fs=pick(now);
+ if(fs.length<2){busy=false;return}
+ try{const r=await fetch("/decide",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({frames:fs.map(f=>f.url),query:$("query").value.trim(),now,first_t:fs[0].t,history,model:$("model").value})});
+  const d=await r.json();if(d.error)throw new Error(d.error);
+  nDec++;latSum+=d.seconds;
+  if(d.speak){nLines++;history.push({t:now,text:d.line});add("model",now,d.line);$("now").className="now";$("now").textContent=d.line;say(d.line)}else add("sil",now);
+  status(`Last decision at ${fmt(now)} took ${d.seconds.toFixed(1)} s (${d.server_seconds.toFixed(1)} s in the model)`+(skipped?` · ${skipped} ticks skipped while waiting`:""));stats()}
+ catch(e){status("Decision failed: "+e.message,"bad")}
+ busy=false}
+function loop(){if(!running)return;const now=clock(),tick=+$("tick").value;
+ if(cur.reference){while(refShown<cur.reference.length&&cur.reference[refShown].t<=now){add("ref",cur.reference[refShown].t,cur.reference[refShown].text);refShown++}}
+ if(cur.kind!=="camera"&&(vid.ended)){stop();status("Video finished.");return}
+ if(now-lastTick>=tick){if(busy){skipped++}else{lastTick=now;decide(now)}}}
+async function start(){const q=$("query").value.trim();if(!q){status("Enter the user's request first.","bad");$("query").focus();return}
+ const v=$("src").value;frames=[];history=[];nDec=nLines=latSum=refShown=skipped=0;$("feed").innerHTML="";$("now").className="now idle";$("now").textContent="Nothing said yet.";
+ $("start").disabled=true;status("Starting the model. This takes up to five minutes when it has been idle.","warn");
+ try{const w=await (await fetch("/warm",{method:"POST"})).json();if(w.error)throw new Error(w.error)}
+ catch(e){status("The model didn't start: "+e.message,"bad");$("start").disabled=false;return}
+ if(v!=="camera"&&v!=="file")vid.currentTime=0;
+ try{if(v==="camera"){stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment",width:{ideal:1280}},audio:false});vid.srcObject=stream;vid.controls=false;await vid.play();cur={kind:"camera"};t0=performance.now()}
+  else if(v==="file"){if(!vid.src){status("Choose a video file first.","bad");return}cur={kind:"file"};await vid.play()}
+  else{cur=Object.assign({kind:"list"},videos[+v]);await vid.play()}}
+ catch(e){status("Couldn't start the source: "+e.message,"bad");$("start").disabled=false;return}
+ running=true;lastTick=clock()- +$("tick").value+2;startClock=clock();$("start").disabled=true;$("stop").disabled=false;
+ status("Running. The first decision comes after two seconds of video.");
+ capTimer=setInterval(capture,500);loopTimer=setInterval(loop,200)}
+function stop(){running=false;clearInterval(capTimer);clearInterval(loopTimer);if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;vid.srcObject=null}else vid.pause();
+ speechSynthesis&&speechSynthesis.cancel();$("start").disabled=false;$("stop").disabled=true}
+$("start").onclick=start;$("stop").onclick=()=>{stop();status("Stopped.")};
+$("src").onchange=()=>{const v=$("src").value;vid.controls=true;if(v==="camera"){vid.removeAttribute("src");vid.load()}else if(v==="file"){$("file").click()}else{const x=videos[+v];vid.src=x.file;$("query").value=x.query}};
+$("file").onchange=e=>{const f=e.target.files[0];if(f){vid.src=URL.createObjectURL(f)}};
+fetch("/videos.json").then(r=>r.json()).then(list=>{videos=list;const s=$("src");
+ list.forEach((v,i)=>{const o=document.createElement("option");o.value=i;o.textContent=`${v.task} (held-out ${v.split} video)`;s.append(o)});
+ [["camera","Camera (live)"],["file","A video file from this computer…"]].forEach(([k,l])=>{const o=document.createElement("option");o.value=k;o.textContent=l;s.append(o)});
+ s.dispatchEvent(new Event("change"))}).catch(()=>status("Couldn't load the video list.","bad"));
+</script></body></html>
