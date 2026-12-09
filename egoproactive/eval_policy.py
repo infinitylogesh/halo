@@ -25,6 +25,7 @@ import argparse
 import base64
 import difflib
 import json
+import math
 import os
 import random
 import sys
@@ -92,9 +93,14 @@ class Client:
             self.headers["Authorization"] = f"Bearer {api_key}"
         self.lock, self.calls, self.seconds, self.prompt_tokens, self.completion_tokens = threading.Lock(), 0, 0.0, 0, 0
 
-    def chat(self, messages, seed):
-        body = json.dumps({"model": self.model, "messages": messages, "temperature": self.temperature,
-                           "max_tokens": self.max_tokens, "seed": seed}).encode()
+    def chat(self, messages, seed, prefill=None):
+        """(text, per-token log-probs). ``prefill`` starts the answer with that text and lets the model continue it."""
+        req = {"model": self.model, "messages": messages, "temperature": self.temperature,
+               "max_tokens": self.max_tokens, "seed": seed, "logprobs": True, "top_logprobs": 5}
+        if prefill:
+            req["messages"] = messages + [{"role": "assistant", "content": prefill}]
+            req.update(continue_final_message=True, add_generation_prompt=False)
+        body = json.dumps(req).encode()
         err = None
         for attempt in range(4):
             try:
@@ -107,11 +113,44 @@ class Client:
                     self.seconds += time.time() - t0
                     self.prompt_tokens += out.get("usage", {}).get("prompt_tokens", 0)
                     self.completion_tokens += out.get("usage", {}).get("completion_tokens", 0)
-                return out["choices"][0]["message"]["content"] or ""
+                choice = out["choices"][0]
+                return (prefill or "") + (choice["message"]["content"] or ""), (choice.get("logprobs") or {}).get("content")
             except Exception as e:  # noqa: BLE001
                 err = e
                 time.sleep(2 * (attempt + 1))
         raise RuntimeError(f"request failed after retries: {err}")
+
+
+def _kind(line):
+    """Which decision a partly written line can still become: 'int', 'sil', 'both' or None."""
+    s = line.lstrip()
+    is_int = "$interrupt$".startswith(s) or s.startswith("$interrupt$")
+    is_sil = "$silent$".startswith(s) or s.startswith("$silent$")
+    return "both" if is_int and is_sil else "int" if is_int else "sil" if is_sil else None
+
+
+def p_interrupt(logprobs):
+    """P(speak) at the token where the answer commits to $interrupt$ or $silent$, from the top alternatives there.
+    None when the answer never reaches a decision line."""
+    line = ""
+    for tok in logprobs or []:
+        cands = {c["token"]: math.exp(c["logprob"]) for c in tok.get("top_logprobs") or []}
+        cands.setdefault(tok["token"], math.exp(tok["logprob"]))
+        if _kind(line) == "both" and _kind(line + tok["token"]) in ("int", "sil"):
+            p_int = sum(p for c, p in cands.items() if _kind(line + c) == "int")
+            p_sil = sum(p for c, p in cands.items() if _kind(line + c) == "sil")
+            return p_int / (p_int + p_sil)
+        line = tok["token"].rsplit("\n", 1)[1] if "\n" in tok["token"] else line + tok["token"]
+    return None
+
+
+def auc(scores, labels):
+    pos = [s for s, y in zip(scores, labels) if y]
+    neg = [s for s, y in zip(scores, labels) if not y]
+    if not pos or not neg:
+        return None
+    wins = sum((p > n) + 0.5 * (p == n) for p in pos for n in neg)
+    return wins / (len(pos) * len(neg))
 
 
 def f1_counts(tp, fp, fn, tn):
@@ -184,6 +223,16 @@ def summarize(recs, mode, minutes):
     for d in sorted({r["domain"] for r in recs}):
         sub = {v: rs for v, rs in by_video.items() if rs[0]["domain"] == d}
         out[f"macro_f1_{d}"] = score(sub, lambda r: r["pred"])["macro_f1"]
+    scored = [r for r in recs if r.get("p_interrupt") is not None]
+    out["no_probability"] = len(recs) - len(scored)
+    if scored and mode == "tf":
+        # Teacher-forced decisions do not depend on each other, so a speak threshold can be read off these rows.
+        # The best one is tuned on these very rows: apply it to another split before quoting its score.
+        out["auc"] = round(auc([r["p_interrupt"] for r in scored], [r["label"] for r in scored]) or 0.0, 4)
+        best = max(((score(by_video, lambda r, th=th / 100: (r.get("p_interrupt") or 0.0) >= th)["macro_f1"], th / 100)
+                    for th in range(2, 99, 2)))
+        out["best_threshold"], out["macro_f1_best_threshold"] = best[1], best[0]
+        out["speak_rate_best_threshold"] = round(sum((r.get("p_interrupt") or 0.0) >= best[1] for r in recs) / len(recs), 4)
     out["baselines"] = {"always_speak": score(by_video, lambda r: 1), "always_silent": score(by_video, lambda r: 0),
                         "every_other": score(by_video, lambda r: r["chunk"] % 2 == 0)}
     return out
@@ -216,8 +265,14 @@ def main():
                     help="free mode: a line that repeats one of the model's own earlier lines is held back (silence)")
     ap.add_argument("--frames_from", default="own", choices=["own", "other"],
                     help="other: show frames from a far moment of the same video (how much does the model use them?)")
+    ap.add_argument("--threshold", type=float, default=None,
+                    help="speak when P(speak) at the decision token is at least this, in place of the greedy choice")
+    ap.add_argument("--threshold_from", default="",
+                    help="read the threshold from the best_threshold of this summary (a tf run on a tuning split)")
     ap.add_argument("--out", required=True, help="path prefix: OUT.jsonl and OUT.summary.json")
     a = ap.parse_args()
+    if a.threshold_from:
+        a.threshold = json.load(open(a.threshold_from))["best_threshold"]
 
     rows = [r for r in map(json.loads, open(a.chunks)) if r["split"] == a.split]
     rows = [r for r in rows if os.path.exists(os.path.join(a.frames_root, r["video_id"], ".done"))]
@@ -260,8 +315,17 @@ def main():
                 far = build_row(rows_v[(r["chunk"] + max(3, len(rows_v) // 2)) % len(rows_v)], history=[], **kw)
                 images = [p for p in far["messages"][1]["content"] if p["type"] == "image"]
                 row["messages"][1]["content"] = images + [p for p in row["messages"][1]["content"] if p["type"] != "image"]
-            text = client.chat(to_request(row), seed=a.seed)
+            request = to_request(row)
+            text, logprobs = client.chat(request, seed=a.seed)
+            p = p_interrupt(logprobs)
+            if a.threshold is not None and p is not None and (p >= a.threshold) != bool(parse(text)[0]):
+                seen_line = f"$see${parse_seen(text)}\n" if a.see else ""
+                if p >= a.threshold:  # the threshold says speak where the greedy answer was silence: get the line
+                    text, _ = client.chat(request, seed=a.seed, prefill=seen_line + "$interrupt$")
+                else:
+                    text = seen_line + "$silent$"
             rec = record(r, text, hist)
+            rec["p_interrupt"] = None if p is None else round(p, 4)
             if a.see:
                 rec["seen"] = parse_seen(text)
                 own_seen.append({"t": r["end"], "text": rec["seen"]})
@@ -287,7 +351,7 @@ def main():
         for r in sorted(recs, key=lambda r: (r["video_id"], r["chunk"])):
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
     summ = summarize(recs, a.mode, minutes)
-    summ.update(model=a.model, mode=a.mode, split=a.split, seed=a.seed, temperature=a.temperature,
+    summ.update(model=a.model, mode=a.mode, split=a.split, seed=a.seed, temperature=a.temperature, threshold=a.threshold,
                 wall_seconds=round(time.time() - t0, 1), mean_latency_s=round(client.seconds / max(1, client.calls), 3),
                 mean_prompt_tokens=round(client.prompt_tokens / max(1, client.calls), 1))
     json.dump(summ, open(a.out + ".summary.json", "w"), indent=1)
