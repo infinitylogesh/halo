@@ -1,0 +1,253 @@
+"""Score a served model on EgoProactive decisions: speak or stay silent after each segment, and what it says.
+
+The model is any OpenAI-compatible chat endpoint (vLLM serving the base model and a LoRA adapter under two names).
+It needs no key for a local server and calls no other service: every metric here is computed from the model's own
+outputs and the reference labels.
+
+Modes
+  tf    teacher-forced: the lines shown as "what you already said" are the reference lines. Every decision is an
+        independent request.
+  free  free-running: the lines shown are the model's OWN earlier lines in that video. This is how it would run live.
+
+Metrics (per mode)
+  macro_f1            mean of F1(speak) and F1(silent) at the exact segment (the EgoProactive challenge metric)
+  macro_f1_window     the same with a strict reply window: a model line also counts for a reference line one
+                      segment LATER (it came up to one segment early), never for an earlier one
+  speak_rate, precision, recall, lines_per_min, repeat_rate (a line that repeats one of its own earlier lines),
+  and the same metrics for label-free baselines on the same rows (always speak, always silent, speak every other).
+
+    python egoproactive/eval_policy.py --base_url http://localhost:8000/v1 --model ep \
+        --chunks /mnt/halo/data/ep_chunks.jsonl --frames_root /mnt/halo/data/frames_ep --split eval \
+        --mode free --seed 0 --out /mnt/halo/eval/ep_free_s0
+"""
+
+import argparse
+import base64
+import difflib
+import json
+import os
+import random
+import sys
+import threading
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from build_rows import build_row  # noqa: E402
+
+REPEAT_RATIO = 0.8
+
+
+def norm(s):
+    return " ".join("".join(c.lower() if c.isalnum() else " " for c in s).split())
+
+
+def is_repeat(text, prior):
+    t = norm(text)
+    return any(difflib.SequenceMatcher(None, t, norm(p)).ratio() >= REPEAT_RATIO for p in prior)
+
+
+def parse(text):
+    """(speaks, line, well_formed). Anything that is not a well-formed interrupt counts as silence."""
+    t = (text or "").strip().split("\n")[0].strip()
+    if t.startswith("$interrupt$"):
+        line = t[len("$interrupt$"):].strip()
+        if line:
+            return 1, line[:300], True
+    return 0, "", t == "$silent$"
+
+
+def to_request(row):
+    msgs = []
+    for m in row["messages"][:-1]:
+        parts = []
+        for p in m["content"]:
+            if p["type"] == "image":
+                with open(p["image"], "rb") as fh:
+                    b64 = base64.b64encode(fh.read()).decode()
+                parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+            else:
+                parts.append({"type": "text", "text": p["text"]})
+        msgs.append({"role": m["role"], "content": parts})
+    return msgs
+
+
+class Client:
+    def __init__(self, base_url, model, temperature, max_tokens, api_key):
+        self.url, self.model, self.temperature, self.max_tokens = base_url.rstrip("/") + "/chat/completions", model, temperature, max_tokens
+        self.headers = {"Content-Type": "application/json"}
+        if api_key:
+            self.headers["Authorization"] = f"Bearer {api_key}"
+        self.lock, self.calls, self.seconds, self.prompt_tokens, self.completion_tokens = threading.Lock(), 0, 0.0, 0, 0
+
+    def chat(self, messages, seed):
+        body = json.dumps({"model": self.model, "messages": messages, "temperature": self.temperature,
+                           "max_tokens": self.max_tokens, "seed": seed}).encode()
+        err = None
+        for attempt in range(4):
+            try:
+                t0 = time.time()
+                req = urllib.request.Request(self.url, data=body, headers=self.headers)
+                with urllib.request.urlopen(req, timeout=300) as resp:
+                    out = json.loads(resp.read())
+                with self.lock:
+                    self.calls += 1
+                    self.seconds += time.time() - t0
+                    self.prompt_tokens += out.get("usage", {}).get("prompt_tokens", 0)
+                    self.completion_tokens += out.get("usage", {}).get("completion_tokens", 0)
+                return out["choices"][0]["message"]["content"] or ""
+            except Exception as e:  # noqa: BLE001
+                err = e
+                time.sleep(2 * (attempt + 1))
+        raise RuntimeError(f"request failed after retries: {err}")
+
+
+def f1_counts(tp, fp, fn, tn):
+    f_pos = 2 * tp / max(1, 2 * tp + fp + fn)
+    f_neg = 2 * tn / max(1, 2 * tn + fp + fn)
+    return (f_pos + f_neg) / 2
+
+
+def exact_counts(labels, preds):
+    tp = sum(1 for y, p in zip(labels, preds) if y and p)
+    fp = sum(1 for y, p in zip(labels, preds) if not y and p)
+    fn = sum(1 for y, p in zip(labels, preds) if y and not p)
+    return tp, fp, fn, len(labels) - tp - fp - fn
+
+
+def window_counts(labels, preds):
+    """Strict window for one video: a model line at segment m counts for the reference line at m or at m + 1
+    (it came on time or up to one segment early), one-to-one, reference lines in time order."""
+    refs = [k for k, y in enumerate(labels) if y]
+    mods = [k for k, p in enumerate(preds) if p]
+    used, hit = set(), 0
+    for r in refs:
+        for m in (r, r - 1):
+            if m in mods and m not in used:
+                used.add(m)
+                hit += 1
+                break
+    tn = sum(1 for y, p in zip(labels, preds) if not y and not p)
+    return hit, len(mods) - hit, len(refs) - hit, tn
+
+
+def score(by_video, pred_of):
+    ex, win, n, n_speak = [0, 0, 0, 0], [0, 0, 0, 0], 0, 0
+    for recs in by_video.values():
+        labels, preds = [r["label"] for r in recs], [int(pred_of(r)) for r in recs]
+        ex = [a + b for a, b in zip(ex, exact_counts(labels, preds))]
+        win = [a + b for a, b in zip(win, window_counts(labels, preds))]
+        n += len(recs)
+        n_speak += sum(preds)
+    tp, fp, fn, _ = ex
+    return {"macro_f1": round(f1_counts(*ex), 4), "macro_f1_window": round(f1_counts(*win), 4),
+            "speak_rate": round(n_speak / max(1, n), 4), "precision": round(tp / max(1, tp + fp), 4),
+            "recall": round(tp / max(1, tp + fn), 4)}
+
+
+def bootstrap(by_video, key, n=1000, seed=0):
+    vids, rng, vals = sorted(by_video), random.Random(seed), []
+    for _ in range(n):
+        smp = {i: by_video[rng.choice(vids)] for i in range(len(vids))}
+        vals.append(score(smp, lambda r: r["pred"])[key])
+    vals.sort()
+    return [vals[int(0.025 * n)], vals[int(0.975 * n) - 1]]
+
+
+def summarize(recs, mode, minutes):
+    by_video = {}
+    for r in sorted(recs, key=lambda r: (r["video_id"], r["chunk"])):
+        by_video.setdefault(r["video_id"], []).append(r)
+    out = score(by_video, lambda r: r["pred"])
+    out["macro_f1_ci95"] = bootstrap(by_video, "macro_f1")
+    out["macro_f1_window_ci95"] = bootstrap(by_video, "macro_f1_window")
+    spoke = [r for r in recs if r["pred"]]
+    out["lines_per_min"] = round(len(spoke) / max(1e-9, minutes), 3)
+    out["repeat_rate"] = round(sum(r["repeat"] for r in spoke) / max(1, len(spoke)), 4)
+    out["malformed"] = sum(not r["well_formed"] for r in recs)
+    out["n"], out["videos"], out["label_speak_rate"] = len(recs), len(by_video), round(sum(r["label"] for r in recs) / len(recs), 4)
+    for d in sorted({r["domain"] for r in recs}):
+        sub = {v: rs for v, rs in by_video.items() if rs[0]["domain"] == d}
+        out[f"macro_f1_{d}"] = score(sub, lambda r: r["pred"])["macro_f1"]
+    out["baselines"] = {"always_speak": score(by_video, lambda r: 1), "always_silent": score(by_video, lambda r: 0),
+                        "every_other": score(by_video, lambda r: r["chunk"] % 2 == 0)}
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base_url", default="http://localhost:8000/v1")
+    ap.add_argument("--model", required=True, help="the served model name: the base's, or the adapter's")
+    ap.add_argument("--api_key", default=os.environ.get("VLLM_API_KEY", ""))
+    ap.add_argument("--chunks", required=True)
+    ap.add_argument("--frames_root", required=True)
+    ap.add_argument("--split", default="eval")
+    ap.add_argument("--mode", default="free", choices=["tf", "free"])
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--temperature", type=float, default=0.0)
+    ap.add_argument("--max_tokens", type=int, default=64)
+    ap.add_argument("--n_frames", type=int, default=8)
+    ap.add_argument("--span_s", type=float, default=8.0)
+    ap.add_argument("--max_history", type=int, default=4)
+    ap.add_argument("--limit_videos", type=int, default=0)
+    ap.add_argument("--workers", type=int, default=32)
+    ap.add_argument("--out", required=True, help="path prefix: OUT.jsonl and OUT.summary.json")
+    a = ap.parse_args()
+
+    rows = [r for r in map(json.loads, open(a.chunks)) if r["split"] == a.split]
+    rows = [r for r in rows if os.path.exists(os.path.join(a.frames_root, r["video_id"], ".done"))]
+    by_video = {}
+    for r in rows:
+        by_video.setdefault(r["video_id"], []).append(r)
+    vids = sorted(by_video)[: a.limit_videos] if a.limit_videos else sorted(by_video)
+    for v in vids:
+        by_video[v].sort(key=lambda r: r["chunk"])
+    if not vids:
+        sys.exit(f"no {a.split} videos with frames under {a.frames_root}")
+    minutes = sum(by_video[v][-1]["end"] for v in vids) / 60
+    client = Client(a.base_url, a.model, a.temperature, a.max_tokens, a.api_key)
+    kw = dict(frames_root=a.frames_root, image_root=a.frames_root, n_frames=a.n_frames, span_s=a.span_s,
+              max_history=a.max_history)
+
+    def record(r, text, shown):
+        pred, line, ok = parse(text)
+        return {"video_id": r["video_id"], "chunk": r["chunk"], "t": r["end"], "label": r["label"],
+                "domain": r["domain"], "reference": r["answer"], "out": text, "pred": pred, "line": line,
+                "well_formed": ok, "n_shown": len(shown)}
+
+    def run_video(v):
+        own, recs = [], []
+        for r in by_video[v]:
+            hist = r["history"] if a.mode == "tf" else own
+            text = client.chat(to_request(build_row(r, history=list(hist), **kw)), seed=a.seed)
+            rec = record(r, text, hist)
+            rec["repeat"] = bool(rec["pred"] and is_repeat(rec["line"], [d["text"] for d in own]))
+            recs.append(rec)
+            if rec["pred"]:
+                own.append({"t": r["end"], "text": rec["line"]})
+        return recs
+
+    t0, recs = time.time(), []
+    with ThreadPoolExecutor(a.workers) as pool:
+        futs = [pool.submit(run_video, v) for v in vids]
+        for i, f in enumerate(as_completed(futs)):
+            recs += f.result()
+            if (i + 1) % 10 == 0 or i + 1 == len(futs):
+                print(f"[{i + 1}/{len(futs)}] videos, {client.calls} calls, {time.time() - t0:.0f}s", flush=True)
+
+    os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
+    with open(a.out + ".jsonl", "w") as fh:
+        for r in sorted(recs, key=lambda r: (r["video_id"], r["chunk"])):
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+    summ = summarize(recs, a.mode, minutes)
+    summ.update(model=a.model, mode=a.mode, split=a.split, seed=a.seed, temperature=a.temperature,
+                wall_seconds=round(time.time() - t0, 1), mean_latency_s=round(client.seconds / max(1, client.calls), 3),
+                mean_prompt_tokens=round(client.prompt_tokens / max(1, client.calls), 1))
+    json.dump(summ, open(a.out + ".summary.json", "w"), indent=1)
+    print(json.dumps({k: v for k, v in summ.items() if k != "baselines"}))
+    print("baselines", json.dumps(summ["baselines"]))
+
+
+if __name__ == "__main__":
+    main()

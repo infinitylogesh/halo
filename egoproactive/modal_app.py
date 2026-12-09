@@ -1,0 +1,157 @@
+"""Run the EgoProactive jobs on Modal with Halo's released image.
+
+    modal run egoproactive/modal_app.py::sft --config egoproactive/configs/sft-gemma4-e4b-ep-lora.yaml \
+        --overrides "--max_steps=10 --output_dir=/mnt/halo/checkpoints/smoke"
+
+The jobs run the Halo that the image holds at /workspace; this folder is copied beside it, so the configs and
+scripts here are the checkout's own. Data, caches and checkpoints live on the Modal volume `halo-ep` at /mnt/halo.
+"""
+
+import shlex
+import subprocess
+from pathlib import Path
+
+import modal
+
+HALO_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.1"
+HERE = Path(__file__).resolve().parent
+
+app = modal.App("halo-egoproactive")
+image = (
+    modal.Image.from_registry(HALO_IMAGE)
+    .entrypoint([])
+    .env(
+        {
+            "PYTHONPATH": "/workspace",
+            "CUDA_DEVICE_MAX_CONNECTIONS": "1",
+            "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+            "HF_HOME": "/mnt/halo/hf",
+            "HF_DATASETS_CACHE": "/mnt/halo/hf/datasets",
+            "TMPDIR": "/mnt/halo/tmp",
+            "HALO_DATA_ROOT": "/mnt/halo",
+            "HALO_IN_CONTAINER": "1",
+        }
+    )
+    .add_local_dir(str(HERE), "/workspace/egoproactive", ignore=["__pycache__", "*.pyc", "data", "outputs"])
+)
+volume = modal.Volume.from_name("halo-ep", create_if_missing=True, version=2)
+
+
+def _run(cmd: list[str]) -> int:
+    print("+", " ".join(shlex.quote(c) for c in cmd), flush=True)
+    return subprocess.run(cmd, cwd="/workspace").returncode
+
+
+@app.function(image=image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=6 * 3600, cpu=8, memory=65536)
+def sft_job(config: str, overrides: str = "") -> int:
+    for sub in ("hf", "hf/datasets", "tmp", "checkpoints"):
+        (Path("/mnt/halo") / sub).mkdir(parents=True, exist_ok=True)
+    rc = _run(["halo", "launch", "sft", config, "-n", "1", *shlex.split(overrides)])
+    volume.commit()
+    return rc
+
+
+@app.function(image=image, volumes={"/mnt/halo": volume}, timeout=1800, cpu=4)
+def shell_job(command: str) -> int:
+    """One shell command in the image with the volume mounted: inspect data, list checkpoints."""
+    rc = subprocess.run(command, shell=True, cwd="/workspace").returncode
+    volume.commit()
+    return rc
+
+
+# --- Serving and scoring: one vLLM server answers for the base model and for the adapter -------------------------
+
+VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.1"
+BASE_MODEL = "google/gemma-4-E4B-it"
+ADAPTER_NAME = "ep"
+
+vllm_image = (
+    modal.Image.from_registry(VLLM_IMAGE)
+    .entrypoint([])
+    .env({"VLLM_SERVER_DEV_MODE": "0", "HF_HOME": "/mnt/halo/hf"})
+    .add_local_dir(str(HERE), "/opt/egoproactive", ignore=["__pycache__", "*.pyc", "data", "outputs"])
+)
+
+
+def _serve_command(adapter: str, lora_rank: int, port: int = 8000) -> list[str]:
+    cmd = ["vllm", "serve", BASE_MODEL, "--port", str(port), "--max-model-len", "8192",
+           "--limit-mm-per-prompt", '{"image": 8}', "--gpu-memory-utilization", "0.90"]
+    if adapter:
+        cmd += ["--enable-lora", "--max-lora-rank", str(lora_rank), "--lora-modules", f"{ADAPTER_NAME}={adapter}"]
+    return cmd
+
+
+def _wait_healthy(proc, port: int = 8000, timeout_s: int = 1200) -> None:
+    import time
+    import urllib.request
+
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        if proc.poll() is not None:
+            raise RuntimeError(f"vllm serve exited with code {proc.returncode}")
+        try:
+            if urllib.request.urlopen(f"http://localhost:{port}/health", timeout=5).status == 200:
+                print(f"server healthy after {time.time() - t0:.0f}s", flush=True)
+                return
+        except Exception:  # noqa: BLE001
+            time.sleep(5)
+    raise TimeoutError("vllm serve did not become healthy")
+
+
+@app.function(image=vllm_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600, cpu=16, memory=65536)
+def eval_job(adapter: str = "", models: str = "base,ep", modes: str = "tf,free", seeds: str = "0",
+             split: str = "eval", limit_videos: int = 0, tag: str = "run", lora_rank: int = 32,
+             temperature: float = 0.0) -> dict:
+    """Serve the base (and the adapter at ``adapter``, a checkpoint folder on the volume) and score each on a split."""
+    import json
+
+    proc = subprocess.Popen(_serve_command(adapter, lora_rank))
+    out = {}
+    try:
+        _wait_healthy(proc)
+        for model in [m for m in models.split(",") if m and (m != ADAPTER_NAME or adapter)]:
+            served = BASE_MODEL if model == "base" else ADAPTER_NAME
+            for mode in modes.split(","):
+                for seed in seeds.split(","):
+                    prefix = f"/mnt/halo/eval/{tag}/{split}_{model}_{mode}_s{seed}"
+                    cmd = ["python3", "/opt/egoproactive/eval_policy.py", "--model", served, "--mode", mode,
+                           "--seed", seed, "--split", split, "--chunks", "/mnt/halo/data/ep_chunks.jsonl",
+                           "--frames_root", "/mnt/halo/data/frames_ep", "--out", prefix,
+                           "--temperature", str(temperature)]
+                    if limit_videos:
+                        cmd += ["--limit_videos", str(limit_videos)]
+                    print("+", " ".join(cmd), flush=True)
+                    if subprocess.run(cmd).returncode == 0:
+                        out[f"{model}_{mode}_s{seed}"] = json.load(open(prefix + ".summary.json"))
+    finally:
+        proc.terminate()
+        volume.commit()
+    return out
+
+
+@app.local_entrypoint()
+def evaluate(adapter: str = "", models: str = "base,ep", modes: str = "tf,free", seeds: str = "0",
+             split: str = "eval", limit_videos: int = 0, tag: str = "run", temperature: float = 0.0):
+    import json
+
+    res = eval_job.remote(adapter, models, modes, seeds, split, limit_videos, tag, 32, temperature)
+    keys = ("macro_f1", "macro_f1_ci95", "macro_f1_window", "speak_rate", "precision", "recall", "lines_per_min",
+            "repeat_rate", "malformed", "n", "mean_latency_s", "mean_prompt_tokens", "wall_seconds")
+    for name, s in res.items():
+        print(name, json.dumps({k: s.get(k) for k in keys}))
+    if res:
+        print("baselines", json.dumps(next(iter(res.values()))["baselines"]))
+
+
+@app.local_entrypoint()
+def sft(config: str, overrides: str = ""):
+    rc = sft_job.remote(config, overrides)
+    if rc != 0:
+        raise SystemExit(rc)
+
+
+@app.local_entrypoint()
+def shell(command: str):
+    rc = shell_job.remote(command)
+    if rc != 0:
+        raise SystemExit(rc)
