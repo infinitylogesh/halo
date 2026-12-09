@@ -290,6 +290,8 @@ def main():
                          "prompt shows the earlier observations (its own when free-running)")
     ap.add_argument("--check", action="store_true",
                     help="the round-6 format: a $check$ line on the most recent line between $see$ and the decision")
+    ap.add_argument("--swap_last_line", action="store_true",
+                    help="tf mode, the adjust test: replace the most recent line with a step two lines ahead")
     ap.add_argument("--check_labels", default="",
                     help="label_checks.py labels for this split's reference lines: in tf mode, score the model's checks")
     ap.add_argument("--narrations", default="",
@@ -351,6 +353,14 @@ def main():
         own, own_seen, recs = [], [], []
         for r in by_video[v]:
             hist = r["history"] if a.mode == "tf" else own
+            swapped = False
+            if a.swap_last_line and hist:
+                # the adjust test: the most recent line becomes a step the user has not reached (the reference
+                # coach's second line after now), so on screen it is not being followed
+                ahead = [x["answer"] for x in by_video[v] if x["label"] and x["chunk"] > r["chunk"]]
+                if len(ahead) >= 2:
+                    hist, swapped = [dict(h) for h in hist], True
+                    hist[-1]["text"] = ahead[1]
             see = {}
             if a.see:
                 ref_seen = [{"t": x["end"], "text": narr.get((v, x["chunk"]), "")} for x in by_video[v] if x["chunk"] < r["chunk"]]
@@ -374,6 +384,8 @@ def main():
                     text = kept + "$silent$"
             rec = record(r, text, hist)
             rec["p_interrupt"] = None if p is None else round(p, 4)
+            if a.swap_last_line:
+                rec["swapped"] = swapped
             if a.see:
                 rec["seen"] = parse_seen(text)
                 own_seen.append({"t": r["end"], "text": rec["seen"]})
