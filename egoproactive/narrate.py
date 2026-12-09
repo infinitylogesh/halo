@@ -63,8 +63,14 @@ class Router:
     def __init__(self, model, provider, reasoning, max_tokens):
         from openai import OpenAI
 
-        self.client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"])
         self.model, self.max_tokens = model, max_tokens
+        self.lock, self.cost, self.calls, self.seconds, self.tokens = threading.Lock(), 0.0, 0, 0.0, 0
+        self.out_tokens = 0
+        if provider == "nebius":  # Nebius Token Factory serves the model itself: no routing, no cost in the answer
+            self.client = OpenAI(base_url="https://api.tokenfactory.nebius.com/v1", api_key=os.environ["NEBIUS_API_KEY"])
+            self.extra = {"chat_template_kwargs": {"enable_thinking": False}} if reasoning == "off" else {}
+            return
+        self.client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"])
         self.extra = {"usage": {"include": True}}
         if reasoning == "off":
             self.extra["reasoning"] = {"enabled": False}
@@ -72,7 +78,6 @@ class Router:
             self.extra["reasoning"] = {"effort": reasoning}
         if provider:
             self.extra["provider"] = json.loads(provider) if provider.startswith("{") else {"order": [provider], "allow_fallbacks": False}
-        self.lock, self.cost, self.calls, self.seconds, self.tokens = threading.Lock(), 0.0, 0, 0.0, 0
 
     def ask(self, content):
         err = None
@@ -87,6 +92,7 @@ class Router:
                     self.seconds += time.time() - t0
                     self.cost += float((r.usage.model_extra or {}).get("cost") or 0.0)
                     self.tokens += r.usage.prompt_tokens
+                    self.out_tokens += r.usage.completion_tokens
                 return (r.choices[0].message.content or "").strip(), (r.model_extra or {}).get("provider")
             except Exception as e:  # noqa: BLE001
                 err = e
@@ -96,7 +102,8 @@ class Router:
     def stats(self):
         n = max(1, self.calls)
         return {"calls": self.calls, "cost_usd": round(self.cost, 4), "mean_seconds": round(self.seconds / n, 2),
-                "mean_prompt_tokens": round(self.tokens / n)}
+                "mean_prompt_tokens": round(self.tokens / n), "prompt_tokens": self.tokens,
+                "completion_tokens": self.out_tokens}
 
 
 def load_rows(chunks, frames_root, split):

@@ -26,6 +26,7 @@ import argparse
 import collections
 import json
 import os
+import random
 import re
 import sys
 import threading
@@ -98,12 +99,14 @@ def frames_between(frames_root, video_id, after, upto, n):
     return [os.path.join(frames_root, video_id, f"{k:05d}.jpg") for k in idx]
 
 
-def frame_sets(frames_root, row, last_t, span, future=True):
-    """(paths, note): frames since the line and before the current window, the current window, and what follows."""
+def frame_sets(frames_root, row, last_t, span, future=True, small=False):
+    """(paths, note): frames since the line and before the current window, the current window, and what follows.
+    ``small`` keeps it to 8 images, for a model that takes no more."""
     now, v = row["end"], row["video_id"]
-    since = frames_between(frames_root, v, last_t, now - span, 4) if now - span - last_t >= 1.5 else []
-    cur = frames_between(frames_root, v, max(0.0, now - span), now, 8)
-    nxt = frames_between(frames_root, v, now, now + span, 4) if future else []
+    n_since, n_cur, n_next = (2, 4, 2) if small else (4, 8, 4)
+    since = frames_between(frames_root, v, last_t, now - span, n_since) if now - span - last_t >= 1.5 else []
+    cur = frames_between(frames_root, v, max(0.0, now - span), now, n_cur + (0 if since else n_since if small else 0))
+    nxt = frames_between(frames_root, v, now, now + span, n_next) if future else []
     note = []
     if since:
         note.append(f"- the first {len(since)}: between the line and the last {span:.0f} seconds")
@@ -174,6 +177,8 @@ def run_calls(items, one, out_path, workers):
 def label(a):
     by_video = load_rows(a.chunks, a.frames_root, a.split)
     vids = sorted(by_video)[: a.limit_videos] if a.limit_videos else sorted(by_video)
+    if a.videos:
+        vids = [v for v in map(str.strip, open(a.videos)) if v in by_video]
     narr = {(d["video_id"], d["chunk"]): d["narration"] for d in map(json.loads, open(a.narrations))}
     hist = histories(by_video, a.rollout)
     router = Router(a.model, a.provider, a.reasoning, 300)
@@ -210,24 +215,34 @@ def label(a):
 
 def confirm(a):
     by_video = load_rows(a.chunks, a.frames_root, a.split)
-    labels = [d for d in map(json.loads, open(a.labels)) if d.get("status") == "not_followed"]
+    want = a.statuses.split(",")
+    labels = [d for d in map(json.loads, open(a.labels)) if d.get("status") in want]
+    if a.only:
+        keep = {(d["video_id"], d["chunk"]) for d in map(json.loads, open(a.only)) if "status" in d}
+        labels = [d for d in labels if (d["video_id"], d["chunk"]) in keep]
+    if a.sample:  # the same number of each status, for a second model's blind look at the first one's labels
+        rng, picked = random.Random(0), []
+        for s in want:
+            rows = sorted((d for d in labels if d["status"] == s), key=lambda d: (d["video_id"], d["chunk"]))
+            picked += rng.sample(rows, min(a.sample, len(rows)))
+        labels = picked
     if a.ref_labels:  # only where the user has also left the reference coach's line: elsewhere the own line was early
         ref = {(d["video_id"], d["chunk"]) for d in map(json.loads, open(a.ref_labels)) if d.get("status") == "not_followed"}
         labels = [d for d in labels if (d["video_id"], d["chunk"]) in ref]
     hist = histories(by_video, a.rollout)
     rows_at = {(v, r["chunk"]): r for v, rows in by_video.items() for r in rows}
-    router = Router(a.model, a.provider, a.reasoning, 2048)
+    router = Router(a.model, a.provider, a.reasoning, a.max_tokens)
     items = [dict(rows_at[(d["video_id"], d["chunk"])], hist=hist[(d["video_id"], d["chunk"])], first=d) for d in labels]
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
 
     def one(r):
         last = r["hist"][-1]
-        paths, note = frame_sets(a.frames_root, r, last["t"], a.span_s)
+        paths, note = frame_sets(a.frames_root, r, last["t"], a.span_s, small=a.small)
         text, provider = router.ask(images(paths) + [{"type": "text", "text": CONFIRM_PROMPT.format(
             query=r["query"], lines=lines_text(r["hist"]), last_t=last["t"], last=last["text"].replace('"', "'"),
             now=r["end"], image_note=note, plan=plan_text(by_video[r["video_id"]]))}])
         rec = {"video_id": r["video_id"], "chunk": r["chunk"], "t": r["end"], "source": r["first"]["source"],
-               "first_status": "not_followed", "first_reason": r["first"]["reason"], "last_line": last["text"],
+               "first_status": r["first"]["status"], "first_reason": r["first"]["reason"], "last_line": last["text"],
                "model": a.model}
         got = parse_json(text)
         if got and got.get("status") in STATUSES:
@@ -238,8 +253,10 @@ def confirm(a):
 
     run_calls(items, one, a.out, a.workers)
     recs = [d for d in map(json.loads, open(a.out))]
+    table = collections.Counter((d["first_status"], d.get("status", "error")) for d in recs)
     print(json.dumps({**router.stats(), "errors": sum("error" in d for d in recs),
-                      "second_opinion": dict(collections.Counter(d.get("status", "error") for d in recs).most_common())}))
+                      "agree": round(sum(d.get("status") == d["first_status"] for d in recs) / max(1, len(recs)), 3),
+                      "first_then_second": {f"{a_}>{b_}": n for (a_, b_), n in sorted(table.items())}}))
 
 
 def report(a):
@@ -283,7 +300,13 @@ def main():
         p.add_argument("--out", required=True)
     sub.choices["label"].add_argument("--narrations", required=True)
     sub.choices["label"].add_argument("--limit_videos", type=int, default=0)
+    sub.choices["label"].add_argument("--videos", default="", help="a file of video ids, one a line: label only these")
     sub.choices["confirm"].add_argument("--labels", required=True, help="a label file: its not_followed rows are checked")
+    sub.choices["confirm"].add_argument("--max_tokens", type=int, default=2048, help="room for the model's reasoning too")
+    sub.choices["confirm"].add_argument("--small", action="store_true", help="8 images a call, not 16")
+    sub.choices["confirm"].add_argument("--only", default="", help="a confirm output: look only at its rows")
+    sub.choices["confirm"].add_argument("--statuses", default="not_followed", help="the statuses to look at again")
+    sub.choices["confirm"].add_argument("--sample", type=int, default=0, help="this many rows of each status, not all")
     sub.choices["confirm"].add_argument("--ref_labels", default="",
                                         help="the reference coach's labels: keep rows not_followed there too")
     sub.choices["report"].add_argument("--labels", nargs="+", required=True)

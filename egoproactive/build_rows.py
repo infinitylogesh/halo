@@ -138,6 +138,43 @@ def already_said(line, earlier, threshold=0.4, min_shared=3):
     return False
 
 
+GRACE_S = 9.0  # a line said at the previous decision is not chased yet: the user gets one segment to respond
+
+
+NEED_SECOND = False  # --need_second: a not-followed label counts only when a second model has looked at the row
+
+
+def second_look(status, reason, second):
+    """A second model looked at a not-followed row again: where it disagrees, its label stands. With --need_second
+    a not-followed row it has not looked at gets no status (None), and is dropped."""
+    if status == "not_followed" and second and second.get("status") in CHECK_WORDS and second["status"] != "not_followed":
+        return second["status"], second.get("reason") or reason
+    if status == "not_followed" and NEED_SECOND and not (second and second.get("status") in CHECK_WORDS):
+        return None, reason
+    return status, reason
+
+
+def answer_not_followed(row, check, second):
+    """The target for a decision whose most recent line was not followed: the reference coach's line if it speaks,
+    else the second model's, or None (drop the row) when there is none or the line was said only just now."""
+    if row["label"]:
+        return row
+    if not (second and second.get("line")) or row["end"] - (check.get("last_t") or 0.0) <= GRACE_S:
+        return None
+    return dict(row, label=1, answer=second["line"])
+
+
+def checked_ref_row(row, check, second, kw, seen, obs):
+    """A round-6 row with the reference coach's lines as history, or None to drop it."""
+    status, reason = second_look(check["status"], check.get("reason", ""), second)
+    target = answer_not_followed(row, check, second) if status == "not_followed" else row
+    if target is None or status is None:
+        return None
+    out = build_row(target, seen=seen, obs=obs, check=check_text(status, reason), **kw)
+    out["target_changed"], out["check_status"] = target is not row, status
+    return out
+
+
 def checked_own_row(row, own, own_check, ref_check, second, kw, seen, obs):
     """A round-6 own-history row, or None when no line can be given for a line that was not followed.
 
@@ -150,14 +187,15 @@ def checked_own_row(row, own, own_check, ref_check, second, kw, seen, obs):
     status, reason = own_check["status"], own_check.get("reason", "")
     if status == "not_followed" and (ref_check or {}).get("status") != "not_followed":
         status = "not_yet"
-    if status == "not_followed" and second and second.get("status") in CHECK_WORDS and second["status"] != "not_followed":
-        status, reason = second["status"], second.get("reason") or reason
+    status, reason = second_look(status, reason, second)
+    if status is None:
+        return None
     target, changed = row, False
     if status == "not_followed":
-        if not row["label"]:
-            if not (second and second.get("line")):
-                return None
-            target, changed = dict(row, label=1, answer=second["line"]), True
+        target = answer_not_followed(row, own_check, second)
+        if target is None:
+            return None
+        changed = target is not row
     elif row["label"] and status in ("followed", "underway") and already_said(row["answer"], [h["text"] for h in own]):
         target, changed = dict(row, label=0, answer=""), True
     out = build_row(target, history=own, seen=seen, obs=obs, check=check_text(status, reason), **kw)
@@ -236,8 +274,13 @@ def main():
                          "most recent line against the frames before deciding")
     ap.add_argument("--own_checks", nargs="*", default=[], help="with --rollouts: the labels for each rollout's own lines")
     ap.add_argument("--second", nargs="*", default=[], help="with --rollouts: label_checks.py confirm output per rollout")
+    ap.add_argument("--ref_second", default="", help="label_checks.py confirm output for the --checks labels")
+    ap.add_argument("--need_second", action="store_true",
+                    help="drop a not-followed row that the second model has not looked at")
     ap.add_argument("--repeat_not_followed", type=int, default=1, help="write each not-followed row this many times")
     a = ap.parse_args()
+    global NEED_SECOND
+    NEED_SECOND = a.need_second
 
     rows = [r for r in map(json.loads, open(a.chunks)) if r["split"] == a.split]
     rows = [r for r in rows if os.path.exists(os.path.join(a.frames_root, r["video_id"], ".done"))]
@@ -287,16 +330,16 @@ def main():
                 emit(dict(out))
 
         checks = load(a.checks) if a.checks else {}
+        ref_second = load(a.ref_second) if a.ref_second else {}
         if a.checks and not a.narrations:
             raise SystemExit("--checks needs --narrations: a round-6 row states what it sees before the check")
         if not a.rollouts and a.checks:
             for r in rows:
                 c = checks.get((r["video_id"], r["chunk"]))
-                if c is None or (c["status"] == "not_followed" and not r["label"]):
-                    dropped[("no label" if c is None else "not followed, reference silent")] += 1
-                    continue  # the reference coach waits in silence there: no example of answering the line
-                out = build_row(r, **kw, **see(r), check=check_text(c["status"], c.get("reason", "")))
-                out["check_status"] = c["status"]
+                out = c and checked_ref_row(r, c, ref_second.get((r["video_id"], r["chunk"])), kw, **see(r))
+                if not out:  # the reference coach waits in silence there: no example of answering the line
+                    dropped[("no label" if c is None else "not followed, no line to say")] += 1
+                    continue
                 emit_n(out)
         elif not a.rollouts:
             for r in rows:
@@ -324,7 +367,7 @@ def main():
                     continue
                 key = (r["video_id"], r["chunk"])
                 if key not in own_labels:
-                    dropped["no label"] += 1
+                    dropped["no label"] += 1  # the own lines were labelled for some of the videos only
                     continue
                 out = checked_own_row(r, own, own_labels[key], checks.get(key), second.get(key), kw, ctx["seen"], ctx["obs"])
                 if out is None:
@@ -335,7 +378,8 @@ def main():
         with open(a.frame_list, "w") as fh:
             fh.write("\n".join(sorted(used)) + "\n")
     print(f"{a.split}: {len(vids)} videos, {n_out} rows, {n_speak / max(1, n_out):.1%} speak, "
-          f"{n_changed} targets made silent as already said, {len(used)} frames -> {a.out}")
+          f"{n_changed} targets changed (already said, or a line added where one was not followed), "
+          f"{len(used)} frames -> {a.out}")
     if a.checks:
         print(f"checks: {dict(statuses.most_common())}; dropped: {dict(dropped)}")
 
