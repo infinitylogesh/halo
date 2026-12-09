@@ -18,8 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from build_rows import SYSTEM_PROMPT, user_text  # noqa: E402
-from eval_policy import is_repeat  # noqa: E402
+from build_rows import SYSTEM_PROMPT, SYSTEM_PROMPT_SEE, user_text, user_text_see  # noqa: E402
+from eval_policy import is_repeat, parse, parse_seen  # noqa: E402
 
 ARGS = None
 POLICY = {}
@@ -36,25 +36,28 @@ def policy(adapter):
 def decide(payload):
     """payload: frames (JPEG data URLs, oldest first), query, now (s), first_t (s), history [{t, text}], model."""
     frames = payload["frames"][-ARGS.n_frames:]
-    history = payload.get("history", [])[-ARGS.max_history:]
     row = {"query": payload["query"], "end": float(payload["now"])}
-    text = user_text(row, history, float(payload.get("first_t", max(0.0, row["end"] - 8.0))))
+    first_t = float(payload.get("first_t", max(0.0, row["end"] - 8.0)))
+    if ARGS.see:  # round-3 format: what was seen and said at every earlier decision
+        text = user_text_see(row, payload.get("history", []), payload.get("seen", []), first_t, ARGS.max_history)
+    else:
+        text = user_text(row, payload.get("history", [])[-ARGS.max_history:], first_t)
     messages = [
-        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
+        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT_SEE if ARGS.see else SYSTEM_PROMPT}]},
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": f}} for f in frames]
          + [{"type": "text", "text": text}]},
     ]
     t0 = time.time()
-    out = policy(ARGS.adapter).decide.remote(messages, model=payload.get("model", "ep"))
-    line = (out["text"] or "").strip().split("\n")[0].strip()
-    speak = line.startswith("$interrupt$") and bool(line[len("$interrupt$"):].strip())
-    said = line[len("$interrupt$"):].strip() if speak else ""
+    out = policy(ARGS.adapter).decide.remote(messages, model=payload.get("model", "ep"), max_tokens=128)
+    speak, said, _ = parse(out["text"])
+    speak = bool(speak)
     # A line the model already said is held back: checked against everything said in this session, not only the
     # last lines the prompt shows.
     held = bool(speak and payload.get("hold_repeats", True) and is_repeat(said, [h["text"] for h in payload.get("history", [])]))
     if held:
         speak = False
     return {"speak": speak, "line": said if speak else "", "held_back": said if held else "", "raw": out["text"],
+            "seen": parse_seen(out["text"]) if ARGS.see else None,
             "model": out["model"], "seconds": round(time.time() - t0, 2), "server_seconds": out["server_seconds"],
             "prompt_tokens": out.get("prompt_tokens")}
 
@@ -143,6 +146,7 @@ def main():
     ap.add_argument("--chunks", default="", help="ep_chunks.jsonl, for each video's request and reference lines")
     ap.add_argument("--n_frames", type=int, default=8)
     ap.add_argument("--max_history", type=int, default=50, help="earlier lines shown (round 1 was trained with 4)")
+    ap.add_argument("--see", action="store_true", help="the adapter writes $see$<what it sees> before deciding (round 3)")
     ap.add_argument("--port", type=int, default=8770)
     ARGS = ap.parse_args()
     print(f"demo on http://localhost:{ARGS.port}  (adapter: {ARGS.adapter or 'none, base model only'})", flush=True)

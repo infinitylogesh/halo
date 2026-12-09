@@ -1,0 +1,71 @@
+# Gemma 4 E4B: LoRA SFT, round 3. The model first writes $see$ and one sentence on what the user is doing in the frames
+# (narrations by Qwen4-35B-A3B, narrate.py), then $silent$ or $interrupt$<line>. The prompt shows what it saw and
+# said at every earlier decision, up to 50. Half the rows use the reference lines, half the round-1 adapter's own.
+# Launch (in the Halo image): halo launch sft egoproactive/configs/sft-gemma4-e4b-ep-lora-v3.yaml -n 1 --report_to=none
+
+# --- Model ---
+model_name_or_path: google/gemma-4-E4B-it
+attn_implementation: sdpa          # Gemma 4 has no flash path
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/rows/ep_train_see_h50.jsonl
+- /mnt/halo/data/rows/ep_train_own_v1_see_h50.jsonl
+dataset_ratio:
+- 0.5
+- 0.5
+conversation_field: messages
+test_size: 0.02
+
+# --- Sequence budget ---
+# 8 frames x 280 image tokens + text. The VLM collator raises on an over-length row; it never truncates.
+max_length: 6144   # up to 50 earlier decisions are shown, each with what was seen
+
+# --- Loss: the assistant line only ---
+train_on_completions_only: true
+assistant_message_template: "<|turn>model\n"   # E2B and E4B keep their stock template
+
+# --- LoRA (language model; the vision tower's same-named layers are skipped with a warning) ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+- gate_proj
+- up_proj
+- down_proj
+
+# --- Training ---
+per_device_train_batch_size: 4
+per_device_eval_batch_size: 4
+gradient_accumulation_steps: 4
+num_train_epochs: 1.0
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 20
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/sft-e4b-see-v3
+save_strategy: steps
+save_steps: 200
+eval_strategy: steps
+eval_steps: 200
+save_total_limit: 3
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 5
+logging_first_step: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 4
+remove_unused_columns: false
+
+# --- Tokens ---
+pad_token: <pad>

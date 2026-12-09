@@ -25,8 +25,8 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_rows import frame_info, recent_frames  # noqa: E402
 
-NARRATE_PROMPT = """These {n} frames are the last {span:.0f} seconds of a first-person video, oldest first. The person wearing the camera is working on this: "{query}"
-
+NARRATE_PROMPT = """{frames_note} The person wearing the camera is working on this: "{query}"
+{context}
 In ONE sentence of at most 20 words, say what the person is doing right now, in the latest frames: the action of their hands and the objects involved. Describe only what is visible. Give no advice and do not guess what comes next. If the hands are idle or out of view, say what is in view.
 
 Answer with the sentence only."""
@@ -112,34 +112,68 @@ def load_rows(chunks, frames_root, split):
 
 def narrate(a):
     by_video = load_rows(a.chunks, a.frames_root, a.split)
-    todo = []
+    keep = None
+    if a.same_as:  # only the segments another narration file holds
+        keep = {(d["video_id"], d["chunk"]) for d in map(json.loads, open(a.same_as))}
+    plan = {}
     for v, rows in sorted(by_video.items()):
-        if a.per_video and len(rows) > a.per_video:
+        if a.per_video and len(rows) > a.per_video and not a.prev_narrations:
             step = (len(rows) - 1) / (a.per_video - 1)
             rows = [rows[round(i * step)] for i in range(a.per_video)]
-        todo += rows
+        plan[v] = rows  # with earlier narrations in the prompt a video is narrated in order, every segment
     done = {}
     if os.path.exists(a.out):
         done = {(d["video_id"], d["chunk"]): d for d in map(json.loads, open(a.out)) if d.get("narration")}
-    todo = [r for r in todo if (r["video_id"], r["chunk"]) not in done]
     router = Router(a.model, a.provider, a.reasoning, a.max_tokens)
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
-    fh, lock = open(a.out, "a"), threading.Lock()
+    fh, lock, n_new = open(a.out, "a"), threading.Lock(), [0]
 
-    def one(r):
+    def one(r, earlier):
         paths = frame_paths(a.frames_root, r["video_id"], r["end"], a.n_frames, a.span_s)
-        text, provider = router.ask(images(paths) + [{"type": "text", "text": NARRATE_PROMPT.format(
-            n=len(paths), span=a.span_s, query=r["query"])}])
+        past = []
+        if a.past_frames:
+            fps, total = frame_info(a.frames_root, r["video_id"])
+            t0 = max(0.0, r["end"] - a.span_s)
+            if t0 > 1.0:
+                past = [os.path.join(a.frames_root, r["video_id"], f"{k:05d}.jpg")
+                        for k in recent_frames(fps, total, t0, a.past_frames, a.past_span_s)]
+        if past:
+            note = (f"The first {len(past)} frames are from the {a.past_span_s:.0f} seconds before, for background only. "
+                    f"The last {len(paths)} frames are the last {a.span_s:.0f} seconds of a first-person video, oldest first.")
+        else:
+            note = f"These {len(paths)} frames are the last {a.span_s:.0f} seconds of a first-person video, oldest first."
+        ctx = []
+        if a.coach_lines and r["history"]:
+            ctx.append("A coach has told the person so far:\n" + "\n".join(f"- {h['t']:.0f}s: {h['text']}" for h in r["history"][-6:]))
+        if earlier:
+            ctx.append("Your earlier descriptions of this video (use the same names for the same objects):\n"
+                       + "\n".join(f"- {t:.0f}s: {x}" for t, x in earlier[-a.prev_narrations:]))
+        text, provider = router.ask(images(past + paths) + [{"type": "text", "text": NARRATE_PROMPT.format(
+            frames_note=note, query=r["query"], context=("\n" + "\n\n".join(ctx) + "\n") if ctx else "")}])
         text = text.split("\n")[0].strip().strip('"')
         with lock:
+            n_new[0] += 1
             fh.write(json.dumps({"video_id": r["video_id"], "chunk": r["chunk"], "t": r["end"], "query": r["query"],
-                                 "narration": text, "model": a.model, "provider": provider}, ensure_ascii=False) + "\n")
+                                 "narration": text, "model": a.tag or a.model, "provider": provider}, ensure_ascii=False) + "\n")
             fh.flush()
+        return text
+
+    def video(v):
+        earlier = []
+        for r in plan[v]:
+            k = (r["video_id"], r["chunk"])
+            if k in done:
+                text = done[k]["narration"]
+            elif keep is not None and k not in keep and not a.prev_narrations:
+                continue
+            else:
+                text = one(r, earlier if a.prev_narrations else [])
+            earlier.append((r["end"], text))
 
     with ThreadPoolExecutor(a.workers) as pool:
-        list(pool.map(one, todo))
+        list(pool.map(video, sorted(plan)))
     fh.close()
-    print(json.dumps({"model": a.model, "narrated": len(todo), "already_done": len(done), **router.stats()}))
+    print(json.dumps({"model": a.tag or a.model, "narrated": n_new[0], "already_done": len(done), **router.stats()}))
 
 
 def check(a):
@@ -149,6 +183,9 @@ def check(a):
         for d in map(json.loads, open(path)):
             if d.get("narration"):
                 items.append(dict(d, source=d["model"]))
+    if a.same_as:
+        keep = {(d["video_id"], d["chunk"]) for d in map(json.loads, open(a.same_as))}
+        items = [it for it in items if (it["video_id"], it["chunk"]) in keep]
     rng = random.Random(a.seed)
     router = Router(a.judge, a.judge_provider, a.judge_reasoning, 2048)
     out_path = a.out + ".jsonl"
@@ -215,6 +252,12 @@ def main():
     n.add_argument("--max_tokens", type=int, default=512)
     n.add_argument("--n_frames", type=int, default=8)
     n.add_argument("--per_video", type=int, default=0, help="evenly spaced segments per video (0 = all)")
+    n.add_argument("--same_as", default="", help="narrate only the segments this narration file holds")
+    n.add_argument("--tag", default="", help="name written as the narrator, to tell variants of one model apart")
+    n.add_argument("--prev_narrations", type=int, default=0, help="show this many of its own earlier narrations")
+    n.add_argument("--coach_lines", action="store_true", help="show the reference coach's earlier lines")
+    n.add_argument("--past_frames", type=int, default=0, help="also show this many frames from before the window")
+    n.add_argument("--past_span_s", type=float, default=24.0)
     c = sub.choices["check"]
     c.add_argument("--narrations", nargs="+", required=True)
     c.add_argument("--judge", default="google/gemini-4-hydrogen")
@@ -223,6 +266,7 @@ def main():
     c.add_argument("--check_frames", type=int, default=4, help="frames per set")
     c.add_argument("--min_gap_s", type=float, default=30.0, help="the other moment is at least this far away")
     c.add_argument("--seed", type=int, default=0)
+    c.add_argument("--same_as", default="", help="judge only the segments this narration file holds")
     a = ap.parse_args()
     (narrate if a.cmd == "narrate" else check)(a)
 

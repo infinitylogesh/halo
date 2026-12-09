@@ -49,13 +49,24 @@ def is_repeat(text, prior):
 
 
 def parse(text):
-    """(speaks, line, well_formed). Anything that is not a well-formed interrupt counts as silence."""
-    t = (text or "").strip().split("\n")[0].strip()
+    """(speaks, line, well_formed). The decision is the last line that starts with $silent$ or $interrupt$, so a
+    $see$ line before it is skipped. Anything that is not a well-formed interrupt counts as silence."""
+    lines = [ln.strip() for ln in (text or "").strip().split("\n") if ln.strip()]
+    decisions = [ln for ln in lines if ln.startswith(("$silent$", "$interrupt$"))]
+    t = decisions[-1] if decisions else (lines[0] if lines else "")
     if t.startswith("$interrupt$"):
         line = t[len("$interrupt$"):].strip()
         if line:
             return 1, line[:300], True
     return 0, "", t == "$silent$"
+
+
+def parse_seen(text):
+    """The observation of a round-3 answer: the text after $see$ on its line, or an empty string."""
+    for ln in (text or "").split("\n"):
+        if ln.strip().startswith("$see$"):
+            return ln.strip()[len("$see$"):].strip()[:300]
+    return ""
 
 
 def to_request(row):
@@ -167,6 +178,8 @@ def summarize(recs, mode, minutes):
     out["repeat_rate"] = round(sum(r["repeat"] for r in spoke) / max(1, len(spoke)), 4)
     out["malformed"] = sum(not r["well_formed"] for r in recs)
     out["suppressed"] = sum(bool(r.get("suppressed")) for r in recs)
+    if any("seen" in r for r in recs):
+        out["no_observation"] = sum(not r.get("seen") for r in recs)
     out["n"], out["videos"], out["label_speak_rate"] = len(recs), len(by_video), round(sum(r["label"] for r in recs) / len(recs), 4)
     for d in sorted({r["domain"] for r in recs}):
         sub = {v: rs for v, rs in by_video.items() if rs[0]["domain"] == d}
@@ -187,7 +200,12 @@ def main():
     ap.add_argument("--mode", default="free", choices=["tf", "free"])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--temperature", type=float, default=0.0)
-    ap.add_argument("--max_tokens", type=int, default=64)
+    ap.add_argument("--max_tokens", type=int, default=128)
+    ap.add_argument("--see", action="store_true",
+                    help="the round-3 format: the model writes $see$<what it sees> before its decision, and the "
+                         "prompt shows the earlier observations (its own when free-running)")
+    ap.add_argument("--narrations", default="",
+                    help="with --see in tf mode: the reference observations shown for the earlier decisions")
     ap.add_argument("--n_frames", type=int, default=8)
     ap.add_argument("--span_s", type=float, default=8.0)
     ap.add_argument("--max_history", type=int, default=50,
@@ -222,11 +240,21 @@ def main():
                 "domain": r["domain"], "reference": r["answer"], "out": text, "pred": pred, "line": line,
                 "well_formed": ok, "n_shown": len(shown)}
 
+    narr = {}
+    if a.see and a.narrations:
+        narr = {(d["video_id"], d["chunk"]): d["narration"] for d in map(json.loads, open(a.narrations))}
+    if a.see and a.mode == "tf" and not narr:
+        sys.exit("--see in tf mode needs --narrations for the earlier observations")
+
     def run_video(v):
-        own, recs = [], []
+        own, own_seen, recs = [], [], []
         for r in by_video[v]:
             hist = r["history"] if a.mode == "tf" else own
-            row = build_row(r, history=list(hist), **kw)
+            see = {}
+            if a.see:
+                ref_seen = [{"t": x["end"], "text": narr.get((v, x["chunk"]), "")} for x in by_video[v] if x["chunk"] < r["chunk"]]
+                see = {"seen": ref_seen if a.mode == "tf" else list(own_seen), "obs": ""}
+            row = build_row(r, history=list(hist), **kw, **see)
             if a.frames_from == "other":
                 rows_v = by_video[v]
                 far = build_row(rows_v[(r["chunk"] + max(3, len(rows_v) // 2)) % len(rows_v)], history=[], **kw)
@@ -234,6 +262,9 @@ def main():
                 row["messages"][1]["content"] = images + [p for p in row["messages"][1]["content"] if p["type"] != "image"]
             text = client.chat(to_request(row), seed=a.seed)
             rec = record(r, text, hist)
+            if a.see:
+                rec["seen"] = parse_seen(text)
+                own_seen.append({"t": r["end"], "text": rec["seen"]})
             rec["repeat"] = bool(rec["pred"] and is_repeat(rec["line"], [d["text"] for d in own]))
             rec["suppressed"] = bool(a.suppress_repeats and rec["repeat"])
             if rec["suppressed"]:

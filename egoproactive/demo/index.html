@@ -25,6 +25,7 @@ button:disabled{opacity:.5;cursor:default}
 .ev .t{font:12px ui-monospace,Menlo,monospace;color:var(--muted);margin-right:6px}
 .ev.model{background:var(--modelbg);border-color:#d5d2f3}.ev.ref{background:var(--refbg);border-color:#c5e3d5}
 .ev.sil{color:var(--muted);padding:3px 10px;font-size:12px;border-style:dashed}
+.ev.saw{color:var(--muted);padding:3px 10px;font-size:12px;border-color:transparent;background:#f1f2ee}
 .who{font-size:11px;font-weight:600;margin-right:6px}.model .who{color:var(--model)}.ref .who{color:var(--ref)}
 .now{background:var(--model);color:#fff;border-radius:10px;padding:10px 12px;margin-top:10px;font-size:17px;min-height:46px}
 .now.idle{background:#eceee9;color:var(--muted);font-size:14px}
@@ -58,20 +59,20 @@ canvas{display:none}
    <div class="m"><div class="k">Lines per minute</div><div class="v" id="s_lpm">–</div></div>
    <div class="m"><div class="k">Seconds per decision</div><div class="v" id="s_lat">–</div></div>
   </div>
-  <div class="legend">Purple: what the model said. Green: the reference coach's lines for this video, shown as their time passes. Dashed: the model stayed silent.</div>
+  <div class="legend">Purple: what the model said. Green: the reference coach's lines for this video, shown as their time passes. Dashed: the model stayed silent. Grey: what the model says it sees, when it was trained to say so.</div>
   <div class="feed" id="feed"></div>
  </div>
 </div></div>
 <script>
 const $=id=>document.getElementById(id), vid=$("vid"), cv=$("cv");
 let videos=[], cur=null, running=false, busy=false, frames=[], history=[], lastTick=-1e9, t0=0, stream=null, capTimer=null, loopTimer=null;
-let nDec=0, nLines=0, latSum=0, refShown=0, skipped=0, startClock=0, nHeld=0;
+let nDec=0, nLines=0, latSum=0, refShown=0, skipped=0, startClock=0, nHeld=0, seen=[];
 const fmt=t=>{const m=Math.floor(t/60),s=Math.floor(t%60);return m+":"+String(s).padStart(2,"0")};
 function status(msg,cls){const e=$("status");e.textContent=msg;e.className="status"+(cls?" "+cls:"")}
 function clock(){return cur&&cur.kind==="camera"?(performance.now()-t0)/1000:vid.currentTime}
 function add(kind,t,text){const f=$("feed"),e=document.createElement("div");e.className="ev "+kind;
  const ts=document.createElement("span");ts.className="t";ts.textContent=fmt(t);e.append(ts);
- if(kind==="sil"){e.append(document.createTextNode(text||"silent"))}else{const w=document.createElement("span");w.className="who";w.textContent=kind==="model"?"Model":"Reference";e.append(w,document.createTextNode(text))}
+ if(kind==="sil"){e.append(document.createTextNode(text||"silent"))}else if(kind==="saw"){e.append(document.createTextNode("saw: "+text))}else{const w=document.createElement("span");w.className="who";w.textContent=kind==="model"?"Model":"Reference";e.append(w,document.createTextNode(text))}
  f.prepend(e)}
 function stats(){$("s_dec").textContent=nDec;$("s_lines").textContent=nLines;const mins=(clock()-startClock)/60;
  $("s_lpm").textContent=mins>0.2?(nLines/mins).toFixed(1):"–";$("s_lat").textContent=nDec?(latSum/nDec).toFixed(1):"–"}
@@ -83,9 +84,10 @@ function pick(now){const c=frames.filter(f=>f.t>now-8&&f.t<=now+1e-3);if(c.lengt
 function say(text){if(!$("voice").checked||!("speechSynthesis" in window))return;const u=new SpeechSynthesisUtterance(text);u.rate=1.05;speechSynthesis.speak(u)}
 async function decide(now){busy=true;const fs=pick(now);
  if(fs.length<2){busy=false;return}
- try{const r=await fetch("/decide",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({frames:fs.map(f=>f.url),query:$("query").value.trim(),now,first_t:fs[0].t,history,model:$("model").value,hold_repeats:$("hold").checked})});
+ try{const r=await fetch("/decide",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({frames:fs.map(f=>f.url),query:$("query").value.trim(),now,first_t:fs[0].t,history,seen,model:$("model").value,hold_repeats:$("hold").checked})});
   const d=await r.json();if(d.error)throw new Error(d.error);
   nDec++;latSum+=d.seconds;
+  if(typeof d.seen==="string"){seen.push({t:now,text:d.seen});add("saw",now,d.seen||"(no observation)")}
   if(d.speak){nLines++;history.push({t:now,text:d.line});add("model",now,d.line);$("now").className="now";$("now").textContent=d.line;say(d.line)}
   else if(d.held_back){nHeld++;add("sil",now,"held back a repeat: "+d.held_back)}else add("sil",now);
   status(`Last decision at ${fmt(now)} took ${d.seconds.toFixed(1)} s (${d.server_seconds.toFixed(1)} s in the model)`+(skipped?` · ${skipped} ticks skipped while waiting`:""));stats()}
@@ -96,7 +98,7 @@ function loop(){if(!running)return;const now=clock(),tick=+$("tick").value;
  if(cur.kind!=="camera"&&(vid.ended)){stop();status("Video finished.");return}
  if(now-lastTick>=tick){if(busy){skipped++}else{lastTick=now;decide(now)}}}
 async function start(){const q=$("query").value.trim();if(!q){status("Enter the user's request first.","bad");$("query").focus();return}
- const v=$("src").value;frames=[];history=[];nDec=nLines=latSum=refShown=skipped=nHeld=0;$("feed").innerHTML="";$("now").className="now idle";$("now").textContent="Nothing said yet.";
+ const v=$("src").value;frames=[];history=[];nDec=nLines=latSum=refShown=skipped=nHeld=0;seen=[];$("feed").innerHTML="";$("now").className="now idle";$("now").textContent="Nothing said yet.";
  $("start").disabled=true;status("Starting the model. This takes up to five minutes when it has been idle.","warn");
  try{const w=await (await fetch("/warm",{method:"POST"})).json();if(w.error)throw new Error(w.error)}
  catch(e){status("The model didn't start: "+e.message,"bad");$("start").disabled=false;return}
