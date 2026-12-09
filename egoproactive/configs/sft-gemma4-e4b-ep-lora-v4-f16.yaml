@@ -1,0 +1,73 @@
+# Gemma 4 E4B: LoRA SFT, round 4 (16 frames, 2 fps). Same two-line answer as round 3: $see$<what the user is doing>, then
+# $silent$ or $interrupt$<line>. Half the rows are round 3's (reference lines, the narrator's notes as history). The
+# other half replay the round-3 adapter's own free run on the train videos: its lines and its own $see$ notes are the
+# history, and the note to write now is still the narrator's. Round 3 copied its previous note in 23% of dev
+# decisions (the narrator: 2%); these rows show it stale notes and make the frames decide.
+# Launch (in the Halo image): halo launch sft egoproactive/configs/sft-gemma4-e4b-ep-lora-v4-f16.yaml -n 1 --report_to=none
+
+# --- Model ---
+model_name_or_path: google/gemma-4-E4B-it
+attn_implementation: sdpa          # Gemma 4 has no flash path
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/rows/ep_train_see_h50_f16.jsonl
+- /mnt/halo/data/rows/ep_train_own_r3_notes_h50_f16.jsonl
+dataset_ratio:
+- 0.5
+- 0.5
+conversation_field: messages
+test_size: 0.02
+
+# --- Sequence budget ---
+# 16 frames x 280 image tokens + text (2 fps over the last 8 s). The VLM collator raises on an over-length row; it never truncates.
+max_length: 8192   # up to 50 earlier decisions are shown, each with what was seen
+
+# --- Loss: the assistant line only ---
+train_on_completions_only: true
+assistant_message_template: "<|turn>model\n"   # E2B and E4B keep their stock template
+
+# --- LoRA (language model; the vision tower's same-named layers are skipped with a warning) ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+- gate_proj
+- up_proj
+- down_proj
+
+# --- Training ---
+per_device_train_batch_size: 2
+per_device_eval_batch_size: 4
+gradient_accumulation_steps: 8
+num_train_epochs: 1.0
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 20
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/sft-e4b-notes-v4-f16
+save_strategy: steps
+save_steps: 200
+eval_strategy: steps
+eval_steps: 200
+save_total_limit: 3
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 5
+logging_first_step: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 4
+remove_unused_columns: false
+
+# --- Tokens ---
+pad_token: <pad>

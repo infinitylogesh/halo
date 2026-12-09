@@ -75,7 +75,7 @@ vllm_image = (
 
 def _serve_command(adapter: str, lora_rank: int, port: int = 8000) -> list[str]:
     cmd = ["vllm", "serve", BASE_MODEL, "--port", str(port), "--max-model-len", "8192",
-           "--limit-mm-per-prompt", '{"image": 8}', "--gpu-memory-utilization", "0.90"]
+           "--limit-mm-per-prompt", '{"image": 16}', "--gpu-memory-utilization", "0.90"]
     if adapter:
         cmd += ["--enable-lora", "--max-lora-rank", str(lora_rank), "--lora-modules", f"{ADAPTER_NAME}={adapter}"]
     return cmd

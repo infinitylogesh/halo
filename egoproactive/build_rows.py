@@ -171,6 +171,10 @@ def main():
     ap.add_argument("--narrations", default="",
                     help="one-sentence narrations per segment (narrate.py): write round-3 rows, which state what is "
                          "seen before deciding and show the earlier observations")
+    ap.add_argument("--own_notes", action="store_true",
+                    help="with --rollouts and --narrations: the earlier observations in the prompt are the rollout's "
+                         "own $see$ notes, which can be stale or wrong, not the narrations. The observation to write "
+                         "now stays the narration, so the frames decide and not the notes")
     a = ap.parse_args()
 
     rows = [r for r in map(json.loads, open(a.chunks)) if r["split"] == a.split]
@@ -214,13 +218,21 @@ def main():
             for r in rows:
                 emit(build_row(r, **kw, **see(r)))
         for path in a.rollouts:
-            said = {}
+            said, notes = {}, {}
             for d in map(json.loads, open(path)):
                 if d["pred"]:
                     said.setdefault(d["video_id"], []).append({"chunk": d["chunk"], "t": d["t"], "text": d["line"]})
+                if d.get("seen"):
+                    notes.setdefault(d["video_id"], []).append({"chunk": d["chunk"], "t": d["t"], "text": d["seen"]})
+            if a.own_notes and not (a.narrations and notes):
+                raise SystemExit(f"--own_notes needs --narrations and a rollout with $see$ notes: {path}")
             for r in rows:
                 own = [{"t": s["t"], "text": s["text"]} for s in said.get(r["video_id"], []) if s["chunk"] < r["chunk"]]
-                emit(own_history_row(r, own, **kw, **see(r)))
+                ctx = see(r)
+                if a.own_notes:
+                    ctx["seen"] = [{"t": s["t"], "text": s["text"]} for s in sorted(notes.get(r["video_id"], []), key=lambda s: s["chunk"])
+                                   if s["chunk"] < r["chunk"]]
+                emit(own_history_row(r, own, **kw, **ctx))
     if a.frame_list:
         with open(a.frame_list, "w") as fh:
             fh.write("\n".join(sorted(used)) + "\n")
