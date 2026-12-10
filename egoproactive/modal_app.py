@@ -43,11 +43,15 @@ def _run(cmd: list[str]) -> int:
     return subprocess.run(cmd, cwd="/workspace").returncode
 
 
-@app.function(image=image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=6 * 3600, cpu=8, memory=65536)
+@app.function(image=image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=8 * 3600, cpu=8, memory=98304)
 def sft_job(config: str, overrides: str = "") -> int:
     for sub in ("hf", "hf/datasets", "tmp", "checkpoints"):
         (Path("/mnt/halo") / sub).mkdir(parents=True, exist_ok=True)
+    # GPU memory and load every 30 s, to size a run on a bigger model from its first steps
+    watch = subprocess.Popen("nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu "
+                             "--format=csv,noheader -l 30 | sed -u 's/^/[gpu] /'", shell=True)
     rc = _run(["halo", "launch", "sft", config, "-n", "1", *shlex.split(overrides)])
+    watch.terminate()
     volume.commit()
     return rc
 
