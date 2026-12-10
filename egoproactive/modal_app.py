@@ -91,7 +91,7 @@ def _serve_command(adapter: str, lora_rank: int, port: int = 8000, image_tokens:
     return cmd
 
 
-def _wait_healthy(proc, port: int = 8000, timeout_s: int = 1200) -> None:
+def _wait_healthy(proc, port: int = 8000, timeout_s: int = 2700) -> None:
     import time
     import urllib.request
 
