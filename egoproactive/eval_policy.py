@@ -97,7 +97,7 @@ class Client:
     def chat(self, messages, seed, prefill=None):
         """(text, per-token log-probs). ``prefill`` starts the answer with that text and lets the model continue it."""
         req = {"model": self.model, "messages": messages, "temperature": self.temperature,
-               "max_tokens": self.max_tokens, "seed": seed, "logprobs": True, "top_logprobs": 5}
+               "max_tokens": self.max_tokens, "seed": seed, "logprobs": True, "top_logprobs": 10}
         if prefill:
             req["messages"] = messages + [{"role": "assistant", "content": prefill}]
             req.update(continue_final_message=True, add_generation_prompt=False)
@@ -143,6 +143,21 @@ def p_interrupt(logprobs):
             return p_int / (p_int + p_sil)
         line = tok["token"].rsplit("\n", 1)[1] if "\n" in tok["token"] else line + tok["token"]
     return None
+
+
+def check_top(logprobs):
+    """The alternatives at the first two tokens of the $check$ status, [{token: probability}, ...]: shows whether a
+    status loses at its first word (two statuses that start with the same word pool their probability there)."""
+    line, out = "", []
+    for tok in logprobs or []:
+        if line.strip() == "$check$" or (out and len(out) < 2):
+            cands = {c["token"]: round(math.exp(c["logprob"]), 4) for c in tok.get("top_logprobs") or []}
+            cands.setdefault(tok["token"], round(math.exp(tok["logprob"]), 4))
+            out.append(cands)
+            if len(out) == 2:
+                return out
+        line = tok["token"].rsplit("\n", 1)[1] if "\n" in tok["token"] else line + tok["token"]
+    return out
 
 
 def auc(scores, labels):
@@ -411,6 +426,7 @@ def main():
                 own_seen.append({"t": r["end"], "text": rec["seen"]})
             if a.check:
                 rec["check"], rec["check_reason"] = parse_check(text)
+                rec["check_top"] = check_top(logprobs)
                 if a.mode == "tf" and check_labels:
                     rec["check_ref"] = check_labels.get((v, r["chunk"]), "")
             rec["repeat"] = bool(rec["pred"] and is_repeat(rec["line"], [d["text"] for d in own]))
