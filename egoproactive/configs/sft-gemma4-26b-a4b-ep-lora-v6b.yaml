@@ -1,0 +1,76 @@
+# Gemma 4 26B-A4B: LoRA SFT on the round-6 rows ($see$, $check$, then the decision), to see what a bigger model
+# buys in perception and in the check. One H100: the base in bf16, LoRA on the attention projections of the
+# language model, one row a step with 16 accumulated. Frames are 720x960, 8 per decision.
+# Smoke test: --max_steps=10 --save_steps=10 --eval_strategy=no --output_dir=/mnt/halo/checkpoints/smoke-26b
+# Launch (in the Halo image): halo launch sft egoproactive/configs/sft-gemma4-26b-a4b-ep-lora-v6b.yaml -n 1 --report_to=none
+# Round 6b rows: as round 6, but a line said at the previous decision is not chased (the reference coach's
+# decision stands there, mostly silence), and a line the model already said is repeated only as a correction.
+
+# --- Model ---
+model_name_or_path: google/gemma-4-26B-A4B-it
+moe_balancing: none                # Gemma 4 has no auxiliary loss
+expert_parallel_size: 1            # one GPU
+fp32_experts: false                # the experts stay frozen under LoRA: bf16 keeps the 26B at about 52 GB
+attn_implementation: sdpa          # Gemma 4 has no flash path
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/rows/ep_train_chk2_ref_native.jsonl
+- /mnt/halo/data/rows/ep_train_chk2_own_r5_native.jsonl
+dataset_ratio:
+- 0.5
+- 0.5
+conversation_field: messages
+test_size: 0.02
+
+# --- Sequence budget ---
+# 8 frames x 266 image tokens + text. The VLM collator raises on an over-length row; it never truncates.
+max_length: 6144   # up to 50 earlier decisions are shown, each with what was seen
+
+# --- Loss: the assistant line only ---
+train_on_completions_only: true
+chat_template: jinja-templates/gemma4/gemma4-chat.jinja   # 26B-A4B: every trained turn opens with the closed thought channel the server writes
+force_chat_template: true
+assistant_message_template: "<|turn>model\n"
+
+# --- LoRA (language model; the vision tower's same-named layers are skipped with a warning) ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+num_train_epochs: 1.0
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 20
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/sft-26b-check-v6b
+save_strategy: steps
+save_steps: 200
+eval_strategy: steps
+eval_steps: 200
+save_total_limit: 3
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 5
+logging_first_step: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 4
+remove_unused_columns: false
+
+# --- Tokens ---
+pad_token: <pad>
