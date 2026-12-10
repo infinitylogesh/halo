@@ -16,6 +16,8 @@ and a reason of at most 15 words that cites only what the student can see. A dec
 
     label     one call per decision of a split, for the reference coach's lines or for a model's own rollout
     confirm   a second model looks at the not_followed rows again and writes the line the coach should say
+    follow    for the not_yet rows: has the user moved on to another step of the task (then the coach follows them
+              there at once, with a line for that step), or have they not started anything (then it waits)?
     report    counts, and how the labels sit around the scripted deviations ("Let's get back on track")
 
     python egoproactive/label_checks.py label --chunks ep_chunks.jsonl --frames_root data/frames_ep --split train \
@@ -87,6 +89,41 @@ The reference guide's lines for the whole task (the correct order of steps; the 
 3. "reason": at most 15 words in the coach's own voice, citing only the lines said and what is visible NOW.
 
 Answer with JSON only: {{"status": "...", "line": "...", "reason": "..."}}"""
+
+
+FOLLOW_PROMPT = """You are annotating one moment of a first-person video of someone doing a hands-on task while a coach on their smart glasses gives short spoken guidance. The task: "{query}"
+
+The coach has said these lines so far:
+{lines}
+The MOST RECENT line, said at t={last_t:.0f}s: "{last}"
+The person is NOT doing what that line asks. The coach must now decide whether to follow them onto the step they chose.
+
+It is now t={now:.0f}s. The images are in time order:
+{image_note}
+
+What an earlier annotator wrote about each segment since that line (it can be wrong: trust the images over it):
+{notes}
+
+The reference guide's lines for the whole task (the correct order of steps; the coach does not know the ones after now):
+{plan}
+
+1. "doing": what the person is doing NOW, at most 12 words, from the images.
+2. "kind":
+   "step": they are actively working on a step of this task (one the reference guide gives, or another sensible step toward the task) that is different from what the most recent line asks.
+   "waiting": they have not started a step: pausing, looking around, walking, reaching for or putting away things, or only just starting to move.
+   "off_task": they are doing something unrelated to the task, or doing a step wrongly.
+3. "covered": "yes" if a line the coach has ALREADY said gives the guidance for the step they are doing now, otherwise "no".
+4. "line": if and only if kind is "step" and covered is "no": the ONE sentence the coach should say right now to follow the person onto the step they chose. Do not tell them to start or to fetch what they are already visibly doing or holding. {opener}, then say what comes right after it in the reference guide's order. Friendly and concrete, at most 24 words, naming the object and the action, in the style of the reference guide's lines. It must not repeat a line the coach already said, must not send them back to the most recent line unless that really is what comes right after, and must not reveal anything beyond that one next step. Otherwise "".
+5. "reason": at most 15 words in the coach's own voice, always calling the person "they", such as "I said to spread the mix, but they are chopping herbs." Cite only the lines said and what is visible NOW. Never mention the images of what follows, the reference guide or the annotator.
+
+Answer with JSON only: {{"doing": "...", "kind": "step|waiting|off_task", "covered": "yes|no", "line": "...", "reason": "..."}}"""
+
+
+OPENERS = ("Open with a short tip for doing well what they are doing now",
+           "Open with two or three words that accept what they are doing (not the word 'Nice')",
+           "Open by naming what they are doing as a fine thing to do first",
+           "Open with the word 'Nice' and what they are doing",
+           "Open with 'Okay', 'Good call' or 'That works' and what they are doing")
 
 
 def frames_between(frames_root, video_id, after, upto, n):
@@ -259,6 +296,52 @@ def confirm(a):
                       "first_then_second": {f"{a_}>{b_}": n for (a_, b_), n in sorted(table.items())}}))
 
 
+def follow(a):
+    """A look at the rows where the user is not doing the coach's most recent line: ``moved_on`` (they are on another
+    step of the task that no line of the coach covers, and ``line`` follows them there) or the first status again."""
+    by_video = load_rows(a.chunks, a.frames_root, a.split)
+    want = a.statuses.split(",")
+    labels = [d for d in map(json.loads, open(a.labels)) if d.get("status") in want]
+    if a.sample:
+        rng = random.Random(0)
+        labels = rng.sample(sorted(labels, key=lambda d: (d["video_id"], d["chunk"])), min(a.sample, len(labels)))
+    narr = {(d["video_id"], d["chunk"]): d["narration"] for d in map(json.loads, open(a.narrations))}
+    hist = histories(by_video, a.rollout)
+    rows_at = {(v, r["chunk"]): r for v, rows in by_video.items() for r in rows}
+    router = Router(a.model, a.provider, a.reasoning, a.max_tokens)
+    items = [dict(rows_at[(d["video_id"], d["chunk"])], hist=hist[(d["video_id"], d["chunk"])], first=d) for d in labels]
+    os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
+
+    def one(r):
+        last, rows = r["hist"][-1], by_video[r["video_id"]]
+        paths, note = frame_sets(a.frames_root, r, last["t"], a.span_s)
+        notes = "\n".join(f"- t={x['end']:.0f}s: {narr.get((r['video_id'], x['chunk']), '(no description)')}"
+                          for x in rows if last["t"] - 1e-6 <= x["end"] <= r["end"] + 1e-6)[-2500:]
+        text, provider = router.ask(images(paths) + [{"type": "text", "text": FOLLOW_PROMPT.format(
+            query=r["query"], lines=lines_text(r["hist"]), last_t=last["t"], last=last["text"].replace('"', "'"),
+            now=r["end"], image_note=note, notes=notes or "- (none)", plan=plan_text(rows),
+            opener=OPENERS[(sum(map(ord, r["video_id"])) + r["chunk"]) % len(OPENERS)])}])
+        rec = {"video_id": r["video_id"], "chunk": r["chunk"], "t": r["end"], "source": r["first"]["source"],
+               "first_status": r["first"]["status"], "first_reason": r["first"].get("reason", ""),
+               "last_t": last["t"], "last_line": last["text"], "model": a.model}
+        got = parse_json(text)
+        if got and got.get("kind") in ("step", "waiting", "off_task"):
+            line = str(got.get("line") or "").strip()[:300]
+            moved = got["kind"] == "step" and str(got.get("covered", "")).lower().startswith("n") and bool(line)
+            rec.update(status="moved_on" if moved else r["first"]["status"], kind=got["kind"],
+                       covered=str(got.get("covered", "")), doing=str(got.get("doing", ""))[:160],
+                       line=line if moved else "", reason=str(got.get("reason", ""))[:200])
+        else:
+            rec["error"] = (text or str(provider))[:200]
+        return rec
+
+    run_calls(items, one, a.out, a.workers)
+    recs = [d for d in map(json.loads, open(a.out))]
+    print(json.dumps({**router.stats(), "errors": sum("error" in d for d in recs),
+                      "status": dict(collections.Counter(d.get("status", "error") for d in recs).most_common()),
+                      "kind_covered": dict(collections.Counter(f"{d.get('kind')}/{d.get('covered')}" for d in recs).most_common())}))
+
+
 def report(a):
     """Counts, and the scripted-deviation test: in the reference rows a "Let's get back on track" line answers a user
     who left the script, so not_followed should be far more common at those decisions than elsewhere."""
@@ -281,7 +364,7 @@ def report(a):
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("label", "confirm", "report"):
+    for name in ("label", "confirm", "follow", "report"):
         p = sub.add_parser(name)
         p.add_argument("--chunks", required=True)
         p.add_argument("--frames_root", required=True)
@@ -290,7 +373,8 @@ def main():
         p.add_argument("--workers", type=int, default=16)
     for name, model, provider, reasoning in (
             ("label", "qwen/qwen4-35b-a3b", '{"quantizations": ["fp8", "bf16", "unknown"], "sort": "price"}', "off"),
-            ("confirm", "google/gemini-4-hydrogen", "google-ai-studio/flex", "low")):
+            ("confirm", "google/gemini-4-hydrogen", "google-ai-studio/flex", "low"),
+            ("follow", "Qwen/Qwen3.8-27B", "nebius", "off")):
         p = sub.choices[name]
         p.add_argument("--model", default=model)
         p.add_argument("--provider", default=provider)
@@ -299,6 +383,14 @@ def main():
                                                       "lines, not the reference coach's")
         p.add_argument("--out", required=True)
     sub.choices["label"].add_argument("--narrations", required=True)
+    f = sub.choices["follow"]
+    f.add_argument("--narrations", required=True)
+    f.add_argument("--labels", required=True, help="a label file: its not_yet rows are looked at")
+    f.add_argument("--statuses", default="not_yet,not_followed",
+                   help="first statuses to look at (an own-history not_followed row becomes not_yet in build_rows.py "
+                        "unless the user has also left the reference coach's line)")
+    f.add_argument("--sample", type=int, default=0, help="this many rows, not all")
+    f.add_argument("--max_tokens", type=int, default=400)
     sub.choices["label"].add_argument("--limit_videos", type=int, default=0)
     sub.choices["label"].add_argument("--videos", default="", help="a file of video ids, one a line: label only these")
     sub.choices["confirm"].add_argument("--labels", required=True, help="a label file: its not_followed rows are checked")
@@ -311,7 +403,7 @@ def main():
                                         help="the reference coach's labels: keep rows not_followed there too")
     sub.choices["report"].add_argument("--labels", nargs="+", required=True)
     a = ap.parse_args()
-    {"label": label, "confirm": confirm, "report": report}[a.cmd](a)
+    {"label": label, "confirm": confirm, "follow": follow, "report": report}[a.cmd](a)
 
 
 if __name__ == "__main__":

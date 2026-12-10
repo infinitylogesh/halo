@@ -35,6 +35,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import build_rows  # noqa: E402
 from build_rows import build_row  # noqa: E402
 
 REPEAT_RATIO = 0.8
@@ -154,6 +155,7 @@ def auc(scores, labels):
 
 
 CHECK_STATUS = {"followed": "followed", "underway": "underway", "not yet": "not_yet", "not followed": "not_followed",
+                "moved on": "moved_on",
                 "nothing pending": "nothing_pending"}
 
 
@@ -299,6 +301,9 @@ def main():
                          "prompt shows the earlier observations (its own when free-running)")
     ap.add_argument("--check", action="store_true",
                     help="the round-6 format: a $check$ line on the most recent line between $see$ and the decision")
+    ap.add_argument("--follow", action="store_true",
+                    help="the round-7 prompt: --check with a \"moved on\" status, where the model follows the user "
+                         "onto the step they chose")
     ap.add_argument("--hold_chase", action="store_true",
                     help="free mode with --check: stay silent when the model spoke at the previous decision and its "
                          "check says the line is not followed or not yet reached (one segment of grace)")
@@ -351,6 +356,9 @@ def main():
     narr = {}
     if a.see and a.narrations:
         narr = {(d["video_id"], d["chunk"]): d["narration"] for d in map(json.loads, open(a.narrations))}
+    a.check = a.check or a.follow
+    if a.follow:
+        build_rows.CHECK_PROMPT = build_rows.SYSTEM_PROMPT_FOLLOW
     a.see = a.see or a.check
     check_labels = {}
     if a.check_labels:

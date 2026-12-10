@@ -55,8 +55,22 @@ SYSTEM_PROMPT_CHECK = (
     "$check$<followed | underway | not yet | not followed | nothing pending>: <why>\n"
     "$silent$ or $interrupt$<your sentence>"
 )
+SYSTEM_PROMPT_FOLLOW = (
+    "You are a proactive coach on smart glasses. You watch the user's first-person video while they do a hands-on "
+    "task. After each short segment, write three lines. First, what the user is doing in the latest frames. Second, "
+    "a check of your most recent line against that: followed, underway, moved on (they are working on another step "
+    "of the task), not yet (they have not started anything), not followed (they have left the task) or nothing "
+    "pending. Third, stay silent or say one short, concrete sentence. Speak when a step ends or the next one is "
+    "about to start, when a tip helps the current step, or when something is going wrong. If they have moved on to "
+    "another step, follow them at once: say what helps with that step and what comes after it. If your line was not "
+    "followed, say what to do to get back to the task. Do not repeat a step that is done or underway.\n"
+    "Answer with exactly three lines:\n$see$<what the user is doing now>\n"
+    "$check$<followed | underway | moved on | not yet | not followed | nothing pending>: <why>\n"
+    "$silent$ or $interrupt$<your sentence>"
+)
+CHECK_PROMPT = SYSTEM_PROMPT_CHECK  # main() switches it to SYSTEM_PROMPT_FOLLOW for round-7 rows
 CHECK_WORDS = {"followed": "followed", "underway": "underway", "not_yet": "not yet", "not_followed": "not followed",
-               "no_action": "nothing pending", "nothing_pending": "nothing pending"}
+               "no_action": "nothing pending", "nothing_pending": "nothing pending", "moved_on": "moved on"}
 
 
 def check_text(status, reason):
@@ -166,18 +180,30 @@ def answer_not_followed(row, check, second):
     return dict(row, label=1, answer=second["line"])
 
 
-def checked_ref_row(row, check, second, kw, seen, obs):
+def moved_on(status, follow, said):
+    """The line that follows the user onto the step they chose (round 7), or "": the teacher found them working on
+    another step of the task that no line so far covers. There is no grace period: the coach follows at once."""
+    if status == "not_yet" and follow and follow.get("status") == "moved_on" and follow.get("line"):
+        return "" if already_said(follow["line"], said) else follow["line"]
+    return ""
+
+
+def checked_ref_row(row, check, second, kw, seen, obs, follow=None):
     """A round-6 row with the reference coach's lines as history, or None to drop it."""
     status, reason = second_look(check["status"], check.get("reason", ""), second)
     target = answer_not_followed(row, check, second) if status == "not_followed" else row
     if target is None or status is None:
         return None
+    line = moved_on(status, follow, [h["text"] for h in row["history"]])
+    if line:  # the reference coach's own line stands when it speaks here: it is its answer to the same moment
+        status, reason = "moved_on", follow.get("reason") or reason
+        target = row if row["label"] else dict(row, label=1, answer=line)
     out = build_row(target, seen=seen, obs=obs, check=check_text(status, reason), **kw)
     out["target_changed"], out["check_status"] = target is not row, status
     return out
 
 
-def checked_own_row(row, own, own_check, ref_check, second, kw, seen, obs):
+def checked_own_row(row, own, own_check, ref_check, second, kw, seen, obs, follow=None):
     """A round-6 own-history row, or None when no line can be given for a line that was not followed.
 
     ``own_check`` is the teacher's label for the model's most recent line, ``ref_check`` its label at the same
@@ -194,7 +220,11 @@ def checked_own_row(row, own, own_check, ref_check, second, kw, seen, obs):
     if status is None:
         return None
     target, changed = row, False
-    if status == "not_followed":
+    line = moved_on(status, follow, [h["text"] for h in own])
+    if line:  # the user is on another step of the task: say the line written for that step, at once
+        status, reason = "moved_on", follow.get("reason") or reason
+        target, changed = dict(row, label=1, answer=line), True
+    elif status == "not_followed":
         target = answer_not_followed(row, own_check, second)
         if target is None:
             return None
@@ -233,7 +263,7 @@ def build_row(row, frames_root, image_root, n_frames, span_s, max_history, histo
         system = SYSTEM_PROMPT
         text = user_text(row, history[-max_history:] if max_history else [], idx[0] / fps)
     else:
-        system = SYSTEM_PROMPT_SEE if check is None else SYSTEM_PROMPT_CHECK
+        system = SYSTEM_PROMPT_SEE if check is None else CHECK_PROMPT
         text = user_text_see(row, history, seen, idx[0] / fps, max_history, check=check is not None)
         answer = f"$see${obs or ''}\n" + (f"$check${check}\n" if check is not None and obs is not None else "") + answer
     return {
@@ -279,12 +309,18 @@ def main():
     ap.add_argument("--own_checks", nargs="*", default=[], help="with --rollouts: the labels for each rollout's own lines")
     ap.add_argument("--second", nargs="*", default=[], help="with --rollouts: label_checks.py confirm output per rollout")
     ap.add_argument("--ref_second", default="", help="label_checks.py confirm output for the --checks labels")
+    ap.add_argument("--follow", nargs="*", default=[],
+                    help="with --rollouts: label_checks.py follow output per rollout; writes round-7 rows, where a "
+                         "not-yet row whose user is on another step becomes \"moved on\" with a line for that step")
+    ap.add_argument("--ref_follow", default="", help="label_checks.py follow output for the --checks labels")
     ap.add_argument("--need_second", action="store_true",
                     help="drop a not-followed row that the second model has not looked at")
     ap.add_argument("--repeat_not_followed", type=int, default=1, help="write each not-followed row this many times")
     a = ap.parse_args()
-    global NEED_SECOND
+    global NEED_SECOND, CHECK_PROMPT
     NEED_SECOND = a.need_second
+    if a.follow or a.ref_follow:
+        CHECK_PROMPT = SYSTEM_PROMPT_FOLLOW
 
     rows = [r for r in map(json.loads, open(a.chunks)) if r["split"] == a.split]
     rows = [r for r in rows if os.path.exists(os.path.join(a.frames_root, r["video_id"], ".done"))]
@@ -335,12 +371,14 @@ def main():
 
         checks = load(a.checks) if a.checks else {}
         ref_second = load(a.ref_second) if a.ref_second else {}
+        ref_follow = load(a.ref_follow) if a.ref_follow else {}
         if a.checks and not a.narrations:
             raise SystemExit("--checks needs --narrations: a round-6 row states what it sees before the check")
         if not a.rollouts and a.checks:
             for r in rows:
                 c = checks.get((r["video_id"], r["chunk"]))
-                out = c and checked_ref_row(r, c, ref_second.get((r["video_id"], r["chunk"])), kw, **see(r))
+                key = (r["video_id"], r["chunk"])
+                out = c and checked_ref_row(r, c, ref_second.get(key), kw, **see(r), follow=ref_follow.get(key))
                 if not out:  # the reference coach waits in silence there: no example of answering the line
                     dropped[("no label" if c is None else "not followed, no line to say")] += 1
                     continue
@@ -358,6 +396,7 @@ def main():
             i = a.rollouts.index(path)
             own_labels = load(a.own_checks[i]) if a.checks else {}
             second = load(a.second[i]) if a.checks and len(a.second) > i else {}
+            follow = load(a.follow[i]) if a.checks and len(a.follow) > i else {}
             if a.own_notes and not (a.narrations and notes):
                 raise SystemExit(f"--own_notes needs --narrations and a rollout with $see$ notes: {path}")
             for r in rows:
@@ -373,7 +412,8 @@ def main():
                 if key not in own_labels:
                     dropped["no label"] += 1  # the own lines were labelled for some of the videos only
                     continue
-                out = checked_own_row(r, own, own_labels[key], checks.get(key), second.get(key), kw, ctx["seen"], ctx["obs"])
+                out = checked_own_row(r, own, own_labels[key], checks.get(key), second.get(key), kw, ctx["seen"], ctx["obs"],
+                                      follow=follow.get(key))
                 if out is None:
                     dropped["not followed, no line to say"] += 1
                     continue
