@@ -78,9 +78,11 @@ vllm_image = (
 )
 
 
-def _serve_command(adapter: str, lora_rank: int, port: int = 8000, image_tokens: int = 0) -> list[str]:
-    """``image_tokens``: Gemma 4's vision tokens per image (70, 140, 280, 560 or 1120); 0 keeps the model's 280."""
-    cmd = ["vllm", "serve", BASE_MODEL, "--port", str(port), "--max-model-len", "8192",
+def _serve_command(adapter: str, lora_rank: int, port: int = 8000, image_tokens: int = 0,
+                   base_model: str = "") -> list[str]:
+    """``image_tokens``: Gemma 4's vision tokens per image (70, 140, 280, 560 or 1120); 0 keeps the model's 280.
+    ``base_model``: the model the adapter was trained on, when it is not the E4B."""
+    cmd = ["vllm", "serve", base_model or BASE_MODEL, "--port", str(port), "--max-model-len", "8192",
            "--limit-mm-per-prompt", '{"image": 16}', "--gpu-memory-utilization", "0.90"]
     if image_tokens:
         cmd += ["--mm-processor-kwargs", json.dumps({"max_soft_tokens": image_tokens})]
@@ -108,17 +110,17 @@ def _wait_healthy(proc, port: int = 8000, timeout_s: int = 1200) -> None:
 
 @app.function(image=vllm_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600, cpu=16, memory=65536)
 def eval_job(adapter: str = "", runs: str = "", tag: str = "run", lora_rank: int = 32, image_tokens: int = 0,
-             frames: str = "frames_ep") -> dict:
+             frames: str = "frames_ep", base_model: str = "") -> dict:
     """Serve the base (and the adapter at ``adapter``, a checkpoint folder on the volume) and run a list of scorings.
     ``runs`` is JSON: [{"name", "model": "base"|"ep", "mode": "tf"|"free", "split", "seed", "extra": "<more flags>"}]."""
     import json
 
-    proc = subprocess.Popen(_serve_command(adapter, lora_rank, image_tokens=image_tokens))
+    proc = subprocess.Popen(_serve_command(adapter, lora_rank, image_tokens=image_tokens, base_model=base_model))
     out = {}
     try:
         _wait_healthy(proc)
         for run in json.loads(runs):
-            served = BASE_MODEL if run.get("model", "ep") == "base" or not adapter else ADAPTER_NAME
+            served = (base_model or BASE_MODEL) if run.get("model", "ep") == "base" or not adapter else ADAPTER_NAME
             prefix = f"/mnt/halo/eval/{tag}/{run['name']}"
             cmd = ["python3", "/opt/egoproactive/eval_policy.py", "--model", served, "--mode", run.get("mode", "free"),
                    "--seed", str(run.get("seed", 0)), "--split", run.get("split", "eval"),
@@ -175,7 +177,7 @@ class Policy:
 @app.local_entrypoint()
 def evaluate(adapter: str = "", models: str = "base,ep", modes: str = "tf,free", seeds: str = "0",
              split: str = "eval", tag: str = "run", extra: str = "", runs: str = "", image_tokens: int = 0,
-             frames: str = "frames_ep"):
+             frames: str = "frames_ep", base_model: str = ""):
     """Score models x modes x seeds on a split, or pass ``runs`` (JSON, see eval_job) for anything else."""
     import json
 
@@ -184,7 +186,7 @@ def evaluate(adapter: str = "", models: str = "base,ep", modes: str = "tf,free",
                             "extra": extra}
                            for m in models.split(",") if m == "base" or adapter
                            for mode in modes.split(",") for s in seeds.split(",")])
-    res = eval_job.remote(adapter, runs, tag, 32, image_tokens, frames)
+    res = eval_job.remote(adapter, runs, tag, 32, image_tokens, frames, base_model)
     keys = ("macro_f1", "macro_f1_ci95", "speak_rate", "precision", "recall", "repeat_rate", "auc", "best_threshold",
             "macro_f1_best_threshold", "threshold", "no_probability", "no_observation", "malformed", "n",
             "checks", "check_agreement", "check_not_followed",
