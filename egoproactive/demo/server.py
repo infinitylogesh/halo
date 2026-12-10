@@ -69,6 +69,21 @@ def decide(payload):
             "prompt_tokens": out.get("prompt_tokens")}
 
 
+def log_decision(payload, out):
+    """One line per decision in data/ep_review/demo_sessions.jsonl (not in git), without the frames, so a session
+    run in the page can be read back afterwards."""
+    try:
+        path = os.path.join(HERE, "..", "..", "data", "ep_review", "demo_sessions.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        rec = {"wall": round(time.time(), 1), "adapter": ARGS.adapter, "video": payload.get("video"),
+               "query": payload.get("query"), "now": payload.get("now"), "history": payload.get("history", [])[-3:],
+               **{k: out.get(k) for k in ("speak", "line", "held_back", "seen", "check", "seconds")}}
+        with open(path, "a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+    except Exception:  # noqa: BLE001  logging must never break a decision
+        pass
+
+
 def video_index():
     """Held-out videos the page can replay, with the user's request and the reference lines for comparison."""
     out = []
@@ -153,7 +168,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         try:
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            self._send(200, decide(payload))
+            out = decide(payload)
+            self._send(200, out)
+            log_decision(payload, out)
         except Exception as e:  # noqa: BLE001
             self._send(500, {"error": f"{type(e).__name__}: {e}"[:400]})
 
