@@ -29,7 +29,8 @@ def policy(adapter):
     import modal
 
     if adapter not in POLICY:
-        POLICY[adapter] = modal.Cls.from_name("halo-egoproactive", "Policy")(adapter=adapter)
+        extra = {"base_model": ARGS.base_model} if ARGS.base_model else {}
+        POLICY[adapter] = modal.Cls.from_name("halo-egoproactive", "Policy")(adapter=adapter, **extra)
     return POLICY[adapter]
 
 
@@ -165,6 +166,7 @@ def main():
     ap.add_argument("--chunks", default="", help="ep_chunks.jsonl, for each video's request and reference lines")
     ap.add_argument("--n_frames", type=int, default=8)
     ap.add_argument("--max_history", type=int, default=50, help="earlier lines shown (round 1 was trained with 4)")
+    ap.add_argument("--base_model", default="", help="the model the adapter was trained on, when it is not the E4B")
     ap.add_argument("--see", action="store_true", help="the adapter writes $see$<what it sees> before deciding (round 3)")
     ap.add_argument("--check", action="store_true", help="and a $check$ of its most recent line (round 6); implies --see")
     ap.add_argument("--port", type=int, default=8770)

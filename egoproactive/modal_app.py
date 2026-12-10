@@ -152,7 +152,7 @@ def eval_job(adapter: str = "", runs: str = "", tag: str = "run", lora_rank: int
 
 
 @app.cls(image=vllm_image, gpu="H100", volumes={"/mnt/halo": volume}, scaledown_window=600, timeout=3600, cpu=8,
-         memory=32768)
+         memory=65536)
 @modal.concurrent(max_inputs=16)
 class Policy:
     """The model behind the live demo: one decision per call. `modal deploy egoproactive/modal_app.py`, then call it
@@ -161,10 +161,12 @@ class Policy:
 
     adapter: str = modal.parameter(default="")
     image_tokens: int = modal.parameter(default=0)
+    base_model: str = modal.parameter(default="")  # the model the adapter was trained on, when it is not the E4B
 
     @modal.enter()
     def start(self):
-        self.proc = subprocess.Popen(_serve_command(self.adapter, 32, image_tokens=self.image_tokens))
+        self.proc = subprocess.Popen(_serve_command(self.adapter, 32, image_tokens=self.image_tokens,
+                                                    base_model=self.base_model))
         _wait_healthy(self.proc)
 
     @modal.method()
@@ -173,7 +175,7 @@ class Policy:
         import time
         import urllib.request
 
-        served = BASE_MODEL if model == "base" or not self.adapter else ADAPTER_NAME
+        served = (self.base_model or BASE_MODEL) if model == "base" or not self.adapter else ADAPTER_NAME
         body = json.dumps({"model": served, "messages": messages, "max_tokens": max_tokens,
                            "temperature": temperature}).encode()
         t0 = time.time()
