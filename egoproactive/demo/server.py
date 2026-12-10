@@ -189,11 +189,25 @@ def main():
     ap.add_argument("--see", action="store_true", help="the adapter writes $see$<what it sees> before deciding (round 3)")
     ap.add_argument("--check", action="store_true", help="and a $check$ of its most recent line (round 6); implies --see")
     ap.add_argument("--port", type=int, default=8770)
+    ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 lets other devices on the same network open the page")
+    ap.add_argument("--cert", default="", help="certificate file: also serve https on --https_port")
+    ap.add_argument("--key", default="")
+    ap.add_argument("--https_port", type=int, default=8443)
     ARGS = ap.parse_args()
     ARGS.check = ARGS.check or ARGS.follow
     ARGS.see = ARGS.see or ARGS.check
     print(f"demo on http://localhost:{ARGS.port}  (adapter: {ARGS.adapter or 'none, base model only'})", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler).serve_forever()
+    if ARGS.cert:  # a phone's browser gives the camera only to an https page: a second, encrypted port
+        import ssl
+        import threading
+
+        tls = ThreadingHTTPServer((ARGS.host, ARGS.https_port), Handler)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(ARGS.cert, ARGS.key)
+        tls.socket = ctx.wrap_socket(tls.socket, server_side=True)
+        threading.Thread(target=tls.serve_forever, daemon=True).start()
+        print(f"also on https://{ARGS.host}:{ARGS.https_port} (self-signed)", flush=True)
+    ThreadingHTTPServer((ARGS.host, ARGS.port), Handler).serve_forever()
 
 
 if __name__ == "__main__":
