@@ -43,6 +43,21 @@ def _run(cmd: list[str]) -> int:
     return subprocess.run(cmd, cwd="/workspace").returncode
 
 
+def _resume_flag(config: str, overrides: str) -> list[str]:
+    """Modal can restart a container mid-run (preemption), and Halo refuses an output folder that already holds
+    checkpoints: continue from the latest one there."""
+    import re
+
+    import yaml
+
+    if "resume_from_checkpoint" in overrides:
+        return []
+    m = re.search(r"--output_dir[= ](\S+)", overrides)
+    out = m.group(1) if m else (yaml.safe_load((Path("/workspace") / config).read_text()) or {}).get("output_dir")
+    found = sorted(Path(out).glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[1])) if out else []
+    return [f"--resume_from_checkpoint={found[-1]}"] if found else []
+
+
 @app.function(image=image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=8 * 3600, cpu=8, memory=98304)
 def sft_job(config: str, overrides: str = "") -> int:
     for sub in ("hf", "hf/datasets", "tmp", "checkpoints"):
@@ -50,7 +65,7 @@ def sft_job(config: str, overrides: str = "") -> int:
     # GPU memory and load every 30 s, to size a run on a bigger model from its first steps
     watch = subprocess.Popen("nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu "
                              "--format=csv,noheader -l 30 | sed -u 's/^/[gpu] /'", shell=True)
-    rc = _run(["halo", "launch", "sft", config, "-n", "1", *shlex.split(overrides)])
+    rc = _run(["halo", "launch", "sft", config, "-n", "1", *shlex.split(overrides), *_resume_flag(config, overrides)])
     watch.terminate()
     volume.commit()
     return rc
