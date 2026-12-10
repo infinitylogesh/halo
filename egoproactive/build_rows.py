@@ -155,11 +155,13 @@ def second_look(status, reason, second):
 
 
 def answer_not_followed(row, check, second):
-    """The target for a decision whose most recent line was not followed: the reference coach's line if it speaks,
-    else the second model's, or None (drop the row) when there is none or the line was said only just now."""
-    if row["label"]:
+    """The target for a decision whose most recent line was not followed. A line said only just now is not chased:
+    the reference coach's decision stands, which is mostly silence, so the user gets a segment to respond (round 6
+    dropped these rows and the model nagged). Otherwise the reference coach's line if it speaks, else the second
+    model's, or None (drop the row)."""
+    if row["label"] or row["end"] - (check.get("last_t") or 0.0) <= GRACE_S:
         return row
-    if not (second and second.get("line")) or row["end"] - (check.get("last_t") or 0.0) <= GRACE_S:
+    if not (second and second.get("line")):
         return None
     return dict(row, label=1, answer=second["line"])
 
@@ -182,8 +184,9 @@ def checked_own_row(row, own, own_check, ref_check, second, kw, seen, obs):
     moment for the reference coach's most recent line, ``second`` a second model's look at a not-followed row.
     "Not followed" needs both first labels to agree that the user has left the task, and the second model too:
     when the user is doing what the reference coach asked, the model's own line was early, which is "not yet".
-    A line that was not followed is answered: with the reference coach's line if it speaks now, else with the
-    second model's. A reference line the model already said is skipped only when that step is done or underway."""
+    A line that was not followed is answered, unless it was said only at the previous decision: with the reference
+    coach's line if it speaks now, else with the second model's. A reference line the model already said is not
+    said again; only a line that was not followed is repeated, as a correction."""
     status, reason = own_check["status"], own_check.get("reason", "")
     if status == "not_followed" and (ref_check or {}).get("status") != "not_followed":
         status = "not_yet"
@@ -196,7 +199,8 @@ def checked_own_row(row, own, own_check, ref_check, second, kw, seen, obs):
         if target is None:
             return None
         changed = target is not row
-    elif row["label"] and status in ("followed", "underway") and already_said(row["answer"], [h["text"] for h in own]):
+    elif row["label"] and status != "nothing_pending" and already_said(row["answer"], [h["text"] for h in own]):
+        # a line the model has said is not said again while the user is on it, done with it, or not there yet
         target, changed = dict(row, label=0, answer=""), True
     out = build_row(target, history=own, seen=seen, obs=obs, check=check_text(status, reason), **kw)
     out["history_source"], out["target_changed"], out["check_status"] = "own", changed, status
