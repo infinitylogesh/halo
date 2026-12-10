@@ -19,6 +19,7 @@ import argparse
 import collections
 import json
 import os
+import re
 
 SYSTEM_PROMPT = (
     "You are a proactive coach on smart glasses. You watch the user's first-person video while they do a hands-on "
@@ -184,8 +185,29 @@ def moved_on(status, follow, said):
     """The line that follows the user onto the step they chose (round 7), or "": the teacher found them working on
     another step of the task that no line so far covers. There is no grace period: the coach follows at once."""
     if status == "not_yet" and follow and follow.get("status") == "moved_on" and follow.get("line"):
+        said_part = re.split(r",? but |, they | and they ", follow.get("reason", ""))[0]
+        if not stems(said_part) & stems(follow.get("last_line", "")):
+            return ""  # the reason quotes some other line than the most recent one: not a row to learn from
         return "" if already_said(follow["line"], said) else follow["line"]
     return ""
+
+
+def after_done(status, follow, target, said):
+    """The user has done the line and is on something no line covers (follow pass), and the reference coach says
+    nothing new here: the row speaks the line written for that moment."""
+    line = (follow or {}).get("next_line") or ""
+    if status == "followed" and (follow or {}).get("status") == "followed" and line and not target["label"] \
+            and not already_said(line, said):
+        return dict(target, label=1, answer=line)
+    return target
+
+
+def follow_status(status, reason, follow):
+    """The follow pass also corrects a "not yet" whose user is in fact doing the line (underway) or past it
+    (followed)."""
+    if status == "not_yet" and follow and follow.get("status") in ("underway", "followed"):
+        return follow["status"], follow.get("reason") or reason
+    return status, reason
 
 
 def checked_ref_row(row, check, second, kw, seen, obs, follow=None):
@@ -194,10 +216,12 @@ def checked_ref_row(row, check, second, kw, seen, obs, follow=None):
     target = answer_not_followed(row, check, second) if status == "not_followed" else row
     if target is None or status is None:
         return None
+    status, reason = follow_status(status, reason, follow)
     line = moved_on(status, follow, [h["text"] for h in row["history"]])
     if line:  # the reference coach's own line stands when it speaks here: it is its answer to the same moment
         status, reason = "moved_on", follow.get("reason") or reason
         target = row if row["label"] else dict(row, label=1, answer=line)
+    target = after_done(status, follow, target, [h["text"] for h in row["history"]])
     out = build_row(target, seen=seen, obs=obs, check=check_text(status, reason), **kw)
     out["target_changed"], out["check_status"] = target is not row, status
     return out
@@ -219,6 +243,7 @@ def checked_own_row(row, own, own_check, ref_check, second, kw, seen, obs, follo
     status, reason = second_look(status, reason, second)
     if status is None:
         return None
+    status, reason = follow_status(status, reason, follow)
     target, changed = row, False
     line = moved_on(status, follow, [h["text"] for h in own])
     if line:  # the user is on another step of the task: say the line written for that step, at once
@@ -232,6 +257,8 @@ def checked_own_row(row, own, own_check, ref_check, second, kw, seen, obs, follo
     elif row["label"] and status != "nothing_pending" and already_said(row["answer"], [h["text"] for h in own]):
         # a line the model has said is not said again while the user is on it, done with it, or not there yet
         target, changed = dict(row, label=0, answer=""), True
+    if after_done(status, follow, target, [h["text"] for h in own]) is not target:
+        target, changed = after_done(status, follow, target, [h["text"] for h in own]), True
     out = build_row(target, history=own, seen=seen, obs=obs, check=check_text(status, reason), **kw)
     out["history_source"], out["target_changed"], out["check_status"] = "own", changed, status
     return out

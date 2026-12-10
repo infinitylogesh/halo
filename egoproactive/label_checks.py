@@ -96,34 +96,38 @@ FOLLOW_PROMPT = """You are annotating one moment of a first-person video of some
 The coach has said these lines so far:
 {lines}
 The MOST RECENT line, said at t={last_t:.0f}s: "{last}"
-The person is NOT doing what that line asks. The coach must now decide whether to follow them onto the step they chose.
 
-It is now t={now:.0f}s. The images are in time order:
+It is now t={now:.0f}s. The images are in time order and all of them are from before NOW:
 {image_note}
 
+The coach's own note about what is visible NOW: "{obs}"
 What an earlier annotator wrote about each segment since that line (it can be wrong: trust the images over it):
 {notes}
 
 The reference guide's lines for the whole task (the correct order of steps; the coach does not know the ones after now):
 {plan}
 
-1. "doing": what the person is doing NOW, at most 12 words, from the images.
-2. "kind":
-   "step": they are actively working on a step of this task (one the reference guide gives, or another sensible step toward the task) that is different from what the most recent line asks.
-   "waiting": they have not started a step: pausing, looking around, walking, reaching for or putting away things, or only just starting to move.
+1. "doing": what the person is doing NOW, at most 12 words. It must be visible in the last images and must not contradict the coach's note about NOW. Do not guess what they will do next.
+2. "relation": how what they are doing NOW relates to the MOST RECENT line. A line can ask for several things; any one of them counts.
+   "doing_it": they are doing some part of what the line asks, or finishing it (pressing a fold they were told to make, writing the name when told to address the envelope).
+   "done_it": they have done what the line asks and are now on a later step.
+   "other_step": they are actively working on a different step of this task that the line does not ask for, and they have not done what the line asks.
+   "waiting": they have not started a step: pausing, looking around, walking, reaching for or putting away things.
    "off_task": they are doing something unrelated to the task, or doing a step wrongly.
-3. "covered": "yes" if a line the coach has ALREADY said gives the guidance for the step they are doing now, otherwise "no".
-4. "line": if and only if kind is "step" and covered is "no": the ONE sentence the coach should say right now to follow the person onto the step they chose. Do not tell them to start or to fetch what they are already visibly doing or holding. {opener}, then say what comes right after it in the reference guide's order. Friendly and concrete, at most 24 words, naming the object and the action, in the style of the reference guide's lines. It must not repeat a line the coach already said, must not send them back to the most recent line unless that really is what comes right after, and must not reveal anything beyond that one next step. Otherwise "".
-5. "reason": at most 15 words in the coach's own voice, always calling the person "they", such as "I said to spread the mix, but they are chopping herbs." Cite only the lines said and what is visible NOW. Never mention the images of what follows, the reference guide or the annotator.
+   If it could be "doing_it" or "other_step", answer "doing_it".
+3. "covered": "yes" if an EARLIER line of the coach (not the most recent one) already gives the guidance for what they are doing now, otherwise "no".
+4. "line": if and only if covered is "no" and relation is "other_step" or "done_it": the ONE sentence the coach should say right now to follow the person onto the step they are on. Do not tell them to start or to fetch what they are already visibly doing or holding. {opener}, then say what comes right after it in the reference guide's order. Friendly and concrete, at most 24 words, naming the object and the action, in the style of the reference guide's lines. It must not repeat a line the coach already said, must not send them back to the most recent line unless that really is what comes right after, and must not reveal anything beyond that one next step. Otherwise "".
+5. "reason": at most 15 words in the coach's own voice, always calling the person "they". Its first half restates the MOST RECENT line quoted above in a few words (that line, no other); its second half says what they are doing NOW, as in "doing". Such as "I said to spread the mix, but they are chopping herbs." or "I said to fold the corner, they are pressing the fold flat." Never mention the reference guide or the annotator.
 
-Answer with JSON only: {{"doing": "...", "kind": "step|waiting|off_task", "covered": "yes|no", "line": "...", "reason": "..."}}"""
+Answer with JSON only: {{"doing": "...", "relation": "doing_it|done_it|other_step|waiting|off_task", "covered": "yes|no", "line": "...", "reason": "..."}}"""
 
 
-OPENERS = ("Open with a short tip for doing well what they are doing now",
-           "Open with two or three words that accept what they are doing (not the word 'Nice')",
-           "Open by naming what they are doing as a fine thing to do first",
-           "Open with the word 'Nice' and what they are doing",
-           "Open with 'Okay', 'Good call' or 'That works' and what they are doing")
+OPENERS = ("Open with a short imperative tip for doing well what they are doing now, with no praise word",
+           "Open by saying what to watch for in what they are doing now, with no praise word",
+           "Open with a short imperative about what they are doing now (such as 'Keep ...' or 'Finish ...'), with no praise word",
+           "Open with two or three words that accept what they are doing (such as 'Okay', 'That works', 'Good call')",
+           "Open with the word 'Nice' and what they are doing")
+RELATION_STATUS = {"doing_it": "underway", "done_it": "followed"}
 
 
 def frames_between(frames_root, video_id, after, upto, n):
@@ -314,10 +318,13 @@ def follow(a):
 
     def one(r):
         last, rows = r["hist"][-1], by_video[r["video_id"]]
-        paths, note = frame_sets(a.frames_root, r, last["t"], a.span_s)
+        # no frames from after now: a teacher that saw them described what the user does next, which the student's
+        # frames do not show, and the check then contradicted the $see$ note
+        paths, note = frame_sets(a.frames_root, r, last["t"], a.span_s, future=False)
         notes = "\n".join(f"- t={x['end']:.0f}s: {narr.get((r['video_id'], x['chunk']), '(no description)')}"
                           for x in rows if last["t"] - 1e-6 <= x["end"] <= r["end"] + 1e-6)[-2500:]
         text, provider = router.ask(images(paths) + [{"type": "text", "text": FOLLOW_PROMPT.format(
+            obs=narr.get((r["video_id"], r["chunk"]), "(none)").replace('"', "'"),
             query=r["query"], lines=lines_text(r["hist"]), last_t=last["t"], last=last["text"].replace('"', "'"),
             now=r["end"], image_note=note, notes=notes or "- (none)", plan=plan_text(rows),
             opener=OPENERS[(sum(map(ord, r["video_id"])) + r["chunk"]) % len(OPENERS)])}])
@@ -325,10 +332,14 @@ def follow(a):
                "first_status": r["first"]["status"], "first_reason": r["first"].get("reason", ""),
                "last_t": last["t"], "last_line": last["text"], "model": a.model}
         got = parse_json(text)
-        if got and got.get("kind") in ("step", "waiting", "off_task"):
+        if got and got.get("relation") in ("doing_it", "done_it", "other_step", "waiting", "off_task"):
             line = str(got.get("line") or "").strip()[:300]
-            moved = got["kind"] == "step" and str(got.get("covered", "")).lower().startswith("n") and bool(line)
-            rec.update(status="moved_on" if moved else r["first"]["status"], kind=got["kind"],
+            moved = got["relation"] == "other_step" and str(got.get("covered", "")).lower().startswith("n") and bool(line)
+            # doing_it / done_it correct a first label that missed that the user is on the line (or past it)
+            status = "moved_on" if moved else RELATION_STATUS.get(got["relation"], r["first"]["status"])
+            if got["relation"] == "done_it" and str(got.get("covered", "")).lower().startswith("n"):
+                rec["next_line"] = line  # past the line and on something no line covers: what to say if nothing else is due
+            rec.update(status=status, kind=got["relation"],
                        covered=str(got.get("covered", "")), doing=str(got.get("doing", ""))[:160],
                        line=line if moved else "", reason=str(got.get("reason", ""))[:200])
         else:
