@@ -69,9 +69,20 @@ SYSTEM_PROMPT_FOLLOW = (
     "$check$<followed | underway | moved on | not yet | not followed | nothing pending>: <why>\n"
     "$silent$ or $interrupt$<your sentence>"
 )
+# Round 8: every status starts with its own word. "not yet" and "not followed" shared their first word, so their
+# probability pooled there and "moved on" was never written.
+SYSTEM_PROMPT_FOLLOW2 = (
+    SYSTEM_PROMPT_FOLLOW
+    .replace("not yet (they have not started anything), not followed (they have left the task)",
+             "waiting (they have not started anything), off task (they have left the task)")
+    .replace("If your line was not followed, say", "If they are off task, say")
+    .replace("moved on | not yet | not followed | nothing pending", "moved on | waiting | off task | nothing pending")
+)
+assert "not yet" not in SYSTEM_PROMPT_FOLLOW2 and "off task | nothing" in SYSTEM_PROMPT_FOLLOW2
 CHECK_PROMPT = SYSTEM_PROMPT_CHECK  # main() switches it to SYSTEM_PROMPT_FOLLOW for round-7 rows
 CHECK_WORDS = {"followed": "followed", "underway": "underway", "not_yet": "not yet", "not_followed": "not followed",
                "no_action": "nothing pending", "nothing_pending": "nothing pending", "moved_on": "moved on"}
+CHECK_WORDS2 = dict(CHECK_WORDS, not_yet="waiting", not_followed="off task")
 
 
 def check_text(status, reason):
@@ -340,6 +351,8 @@ def main():
                     help="with --rollouts: label_checks.py follow output per rollout; writes round-7 rows, where a "
                          "not-yet row whose user is on another step becomes \"moved on\" with a line for that step")
     ap.add_argument("--ref_follow", default="", help="label_checks.py follow output for the --checks labels")
+    ap.add_argument("--distinct_words", action="store_true",
+                    help="round 8: write \"waiting\" for not yet and \"off task\" for not followed")
     ap.add_argument("--need_second", action="store_true",
                     help="drop a not-followed row that the second model has not looked at")
     ap.add_argument("--repeat_not_followed", type=int, default=1, help="write each not-followed row this many times")
@@ -348,6 +361,9 @@ def main():
     NEED_SECOND = a.need_second
     if a.follow or a.ref_follow:
         CHECK_PROMPT = SYSTEM_PROMPT_FOLLOW
+    if a.distinct_words:
+        CHECK_PROMPT = SYSTEM_PROMPT_FOLLOW2
+        CHECK_WORDS.update(CHECK_WORDS2)
 
     rows = [r for r in map(json.loads, open(a.chunks)) if r["split"] == a.split]
     rows = [r for r in rows if os.path.exists(os.path.join(a.frames_root, r["video_id"], ".done"))]

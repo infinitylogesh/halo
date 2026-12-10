@@ -18,8 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from build_rows import (SYSTEM_PROMPT, SYSTEM_PROMPT_CHECK, SYSTEM_PROMPT_FOLLOW, SYSTEM_PROMPT_SEE, user_text,  # noqa: E402
-                        user_text_see)
+from build_rows import (SYSTEM_PROMPT, SYSTEM_PROMPT_CHECK, SYSTEM_PROMPT_FOLLOW, SYSTEM_PROMPT_FOLLOW2,  # noqa: E402
+                        SYSTEM_PROMPT_SEE, user_text, user_text_see)
 from eval_policy import is_chase, is_repeat, parse, parse_check, parse_seen  # noqa: E402
 
 ARGS = None
@@ -46,7 +46,7 @@ def decide(payload):
     else:
         text = user_text(row, payload.get("history", [])[-ARGS.max_history:], first_t)
     messages = [
-        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT_FOLLOW if ARGS.follow else SYSTEM_PROMPT_CHECK if ARGS.check else SYSTEM_PROMPT_SEE if ARGS.see else SYSTEM_PROMPT}]},
+        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT_FOLLOW2 if ARGS.follow2 else SYSTEM_PROMPT_FOLLOW if ARGS.follow else SYSTEM_PROMPT_CHECK if ARGS.check else SYSTEM_PROMPT_SEE if ARGS.see else SYSTEM_PROMPT}]},
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": f}} for f in frames]
          + [{"type": "text", "text": text}]},
     ]
@@ -185,6 +185,7 @@ def main():
     ap.add_argument("--n_frames", type=int, default=8)
     ap.add_argument("--max_history", type=int, default=50, help="earlier lines shown (round 1 was trained with 4)")
     ap.add_argument("--follow", action="store_true", help="the round-7 prompt (a \"moved on\" check); implies --check")
+    ap.add_argument("--follow2", action="store_true", help="the round-8 prompt (statuses waiting, off task); implies --check")
     ap.add_argument("--base_model", default="", help="the model the adapter was trained on, when it is not the E4B")
     ap.add_argument("--see", action="store_true", help="the adapter writes $see$<what it sees> before deciding (round 3)")
     ap.add_argument("--check", action="store_true", help="and a $check$ of its most recent line (round 6); implies --see")
@@ -194,7 +195,7 @@ def main():
     ap.add_argument("--key", default="")
     ap.add_argument("--https_port", type=int, default=8443)
     ARGS = ap.parse_args()
-    ARGS.check = ARGS.check or ARGS.follow
+    ARGS.check = ARGS.check or ARGS.follow or ARGS.follow2
     ARGS.see = ARGS.see or ARGS.check
     print(f"demo on http://localhost:{ARGS.port}  (adapter: {ARGS.adapter or 'none, base model only'})", flush=True)
     if ARGS.cert:  # a phone's browser gives the camera only to an https page: a second, encrypted port

@@ -170,7 +170,7 @@ def auc(scores, labels):
 
 
 CHECK_STATUS = {"followed": "followed", "underway": "underway", "not yet": "not_yet", "not followed": "not_followed",
-                "moved on": "moved_on",
+                "moved on": "moved_on", "waiting": "not_yet", "off task": "not_followed",
                 "nothing pending": "nothing_pending"}
 
 
@@ -319,6 +319,8 @@ def main():
     ap.add_argument("--follow", action="store_true",
                     help="the round-7 prompt: --check with a \"moved on\" status, where the model follows the user "
                          "onto the step they chose")
+    ap.add_argument("--follow2", action="store_true",
+                    help="the round-8 prompt: --follow with the statuses \"waiting\" and \"off task\"")
     ap.add_argument("--hold_chase", action="store_true",
                     help="free mode with --check: stay silent when the model spoke at the previous decision and its "
                          "check says the line is not followed or not yet reached (one segment of grace)")
@@ -371,9 +373,11 @@ def main():
     narr = {}
     if a.see and a.narrations:
         narr = {(d["video_id"], d["chunk"]): d["narration"] for d in map(json.loads, open(a.narrations))}
-    a.check = a.check or a.follow
+    a.check = a.check or a.follow or a.follow2
     if a.follow:
         build_rows.CHECK_PROMPT = build_rows.SYSTEM_PROMPT_FOLLOW
+    if a.follow2:
+        build_rows.CHECK_PROMPT = build_rows.SYSTEM_PROMPT_FOLLOW2
     a.see = a.see or a.check
     check_labels = {}
     if a.check_labels:
