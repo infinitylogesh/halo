@@ -49,7 +49,8 @@ def decide(payload):
          + [{"type": "text", "text": text}]},
     ]
     t0 = time.time()
-    out = policy(ARGS.adapter).decide.remote(messages, model=payload.get("model", "ep"), max_tokens=128)
+    out = policy(ARGS.adapter).decide.remote(messages, model=payload.get("model", "ep"),
+                                             max_tokens=192 if ARGS.check else 128)
     speak, said, _ = parse(out["text"])
     speak = bool(speak)
     # A line the model already said is held back: checked against everything said in this session, not only the
