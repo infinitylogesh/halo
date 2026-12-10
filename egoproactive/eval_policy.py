@@ -176,6 +176,15 @@ def before_decision(text):
     return "".join(ln + "\n" for ln in lines if ln.strip().startswith(("$see$", "$check$")))
 
 
+CHASE_GAP_S = 9.0
+
+
+def is_chase(check_status, now, said):
+    """True when a line now would chase the previous one: the model spoke at the last decision (within 9 s) and its
+    own check says the user has not got to that line yet. The user gets one segment to respond."""
+    return bool(said and now - said[-1]["t"] <= CHASE_GAP_S and check_status in ("not_followed", "not_yet"))
+
+
 def f1_counts(tp, fp, fn, tn):
     f_pos = 2 * tp / max(1, 2 * tp + fp + fn)
     f_neg = 2 * tn / max(1, 2 * tn + fp + fn)
@@ -290,6 +299,9 @@ def main():
                          "prompt shows the earlier observations (its own when free-running)")
     ap.add_argument("--check", action="store_true",
                     help="the round-6 format: a $check$ line on the most recent line between $see$ and the decision")
+    ap.add_argument("--hold_chase", action="store_true",
+                    help="free mode with --check: stay silent when the model spoke at the previous decision and its "
+                         "check says the line is not followed or not yet reached (one segment of grace)")
     ap.add_argument("--swap_last_line", action="store_true",
                     help="tf mode, the adjust test: replace the most recent line with a step two lines ahead")
     ap.add_argument("--check_labels", default="",
@@ -395,6 +407,8 @@ def main():
                     rec["check_ref"] = check_labels.get((v, r["chunk"]), "")
             rec["repeat"] = bool(rec["pred"] and is_repeat(rec["line"], [d["text"] for d in own]))
             rec["suppressed"] = bool(a.suppress_repeats and rec["repeat"])
+            rec["chase_held"] = bool(a.hold_chase and rec["pred"] and is_chase(rec.get("check"), r["end"], own))
+            rec["suppressed"] = rec["suppressed"] or rec["chase_held"]
             if rec["suppressed"]:
                 rec["pred"], rec["repeat"] = 0, False
             recs.append(rec)

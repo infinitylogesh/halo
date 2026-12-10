@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from build_rows import SYSTEM_PROMPT, SYSTEM_PROMPT_CHECK, SYSTEM_PROMPT_SEE, user_text, user_text_see  # noqa: E402
-from eval_policy import is_repeat, parse, parse_check, parse_seen  # noqa: E402
+from eval_policy import is_chase, is_repeat, parse, parse_check, parse_seen  # noqa: E402
 
 ARGS = None
 POLICY = {}
@@ -56,6 +56,9 @@ def decide(payload):
     # A line the model already said is held back: checked against everything said in this session, not only the
     # last lines the prompt shows.
     held = bool(speak and payload.get("hold_repeats", True) and is_repeat(said, [h["text"] for h in payload.get("history", [])]))
+    # ...and so is a line that chases the one said at the previous decision, before the user could respond
+    if speak and ARGS.check and payload.get("hold_repeats", True):
+        held = held or is_chase(parse_check(out["text"])[0], row["end"], payload.get("history", []))
     if held:
         speak = False
     return {"speak": speak, "line": said if speak else "", "held_back": said if held else "", "raw": out["text"],
