@@ -171,7 +171,7 @@ def auc(scores, labels):
 
 CHECK_STATUS = {"followed": "followed", "underway": "underway", "not yet": "not_yet", "not followed": "not_followed",
                 "moved on": "moved_on", "waiting": "not_yet", "off task": "not_followed",
-                "nothing pending": "nothing_pending"}
+                "nothing pending": "nothing_pending", "all done": "all_done"}
 
 
 def parse_check(text):
@@ -319,6 +319,8 @@ def main():
     ap.add_argument("--follow", action="store_true",
                     help="the round-7 prompt: --check with a \"moved on\" status, where the model follows the user "
                          "onto the step they chose")
+    ap.add_argument("--done", action="store_true",
+                    help="the round-8 prompt (round 7 plus an \"all done\" check); implies --check")
     ap.add_argument("--follow2", action="store_true",
                     help="the round-8 prompt: --follow with the statuses \"waiting\" and \"off task\"")
     ap.add_argument("--hold_chase", action="store_true",
@@ -373,11 +375,13 @@ def main():
     narr = {}
     if a.see and a.narrations:
         narr = {(d["video_id"], d["chunk"]): d["narration"] for d in map(json.loads, open(a.narrations))}
-    a.check = a.check or a.follow or a.follow2
+    a.check = a.check or a.follow or a.follow2 or a.done
     if a.follow:
         build_rows.CHECK_PROMPT = build_rows.SYSTEM_PROMPT_FOLLOW
     if a.follow2:
         build_rows.CHECK_PROMPT = build_rows.SYSTEM_PROMPT_FOLLOW2
+    if a.done:
+        build_rows.CHECK_PROMPT = build_rows.SYSTEM_PROMPT_DONE
     a.see = a.see or a.check
     check_labels = {}
     if a.check_labels:

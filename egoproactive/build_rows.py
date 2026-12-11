@@ -69,6 +69,14 @@ SYSTEM_PROMPT_FOLLOW = (
     "$check$<followed | underway | moved on | not yet | not followed | nothing pending>: <why>\n"
     "$silent$ or $interrupt$<your sentence>"
 )
+# Round 8 (rewrite_lines.py): a seventh status for a finished task, so the model has something to write there other
+# than "followed" and an old step.
+SYSTEM_PROMPT_DONE = SYSTEM_PROMPT_FOLLOW.replace(
+    "not followed (they have left the task) or nothing pending.",
+    "not followed (they have left the task), all done (your last step is finished and nothing is left) or nothing "
+    "pending.").replace("not followed | nothing pending>", "not followed | all done | nothing pending>")
+assert SYSTEM_PROMPT_DONE.count("all done") == 2
+
 # Round 8: every status starts with its own word. "not yet" and "not followed" shared their first word, so their
 # probability pooled there and "moved on" was never written.
 SYSTEM_PROMPT_FOLLOW2 = (

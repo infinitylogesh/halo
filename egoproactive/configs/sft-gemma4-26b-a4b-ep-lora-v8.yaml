@@ -1,4 +1,7 @@
-# Round 8: round 7 with every status starting with its own word (waiting, off task; --distinct_words). Round 7: the round-6b rows, plus a "moved on" check: where the user is working on another step of the task than the
+# Round 8: the round-7 rows with the coach's lines reworded by a teacher (rewrite_lines.py: no "Time to" opener,
+# few dashes and exclamation marks, a little praise only after a finished step) and an "all done" check on a silent
+# decision after the reference coach's final line. Prompt: SYSTEM_PROMPT_DONE.
+# Round 7: the round-6b rows, plus a "moved on" check: where the user is working on another step of the task than the
 # coach's most recent line, the answer follows them there at once (label_checks.py follow). Prompt: SYSTEM_PROMPT_FOLLOW.
 # Gemma 4 26B-A4B: LoRA SFT on the round-6 rows ($see$, $check$, then the decision), to see what a bigger model
 # buys in perception and in the check. One H100: the base in bf16, LoRA on the attention projections of the
@@ -17,8 +20,8 @@ attn_implementation: sdpa          # Gemma 4 has no flash path
 
 # --- Dataset ---
 dataset:
-- /mnt/halo/data/rows/ep_train_chk4_ref_native.jsonl
-- /mnt/halo/data/rows/ep_train_chk4_own_r5_native.jsonl
+- /mnt/halo/data/rows/ep_train_r8_ref_native.jsonl
+- /mnt/halo/data/rows/ep_train_r8_own_r5_native.jsonl
 dataset_ratio:
 - 0.5
 - 0.5
