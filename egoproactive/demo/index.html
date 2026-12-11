@@ -53,6 +53,7 @@ canvas{display:none}
    <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:14px;color:var(--ink)"><input type="checkbox" id="eager" checked>Eagerness</label>
    <label for="thr" style="margin:0;font-size:13px">speak when P(speak) is at least <b id="thr_v">0.50</b></label><input type="range" id="thr" min="0.15" max="0.6" step="0.01" value="0.5" style="flex:1;min-width:120px">
    <label for="pat" style="margin:0;font-size:13px">lower by <b id="pat_v">0.08</b> per 8 s of silence</label><input type="range" id="pat" min="0" max="0.2" step="0.01" value="0.08" style="flex:1;min-width:100px">
+   <label for="ltemp" style="margin:0;font-size:13px">wording</label><select id="ltemp" style="width:auto"><option value="0">steady</option><option value="0.5" selected>a little varied</option><option value="0.7">varied</option><option value="1">loose</option></select>
    <label for="settle" style="margin:0;font-size:13px">once a step ahead, wait</label><select id="settle" style="width:auto"><option value="16">16 s</option><option value="24" selected>24 s</option><option value="32">32 s</option><option value="40">40 s</option><option value="100000">until that step is done</option></select>
    <input type="file" id="file" accept="video/*" hidden>
   </div>
@@ -92,7 +93,7 @@ function pick(now){const c=frames.filter(f=>f.t>now-8&&f.t<=now+1e-3);if(c.lengt
 function say(text){if(!$("voice").checked||!("speechSynthesis" in window))return;const u=new SpeechSynthesisUtterance(text);u.rate=1.05;speechSynthesis.speak(u)}
 async function decide(now){busy=true;const fs=pick(now);
  if(fs.length<2){busy=false;return}
- try{const r=await fetch("/decide",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({frames:fs.map(f=>f.url),query:$("query").value.trim(),now,first_t:fs[0].t,history,seen,model:$("model").value,hold_repeats:$("hold").checked,threshold:$("eager").checked?+$("thr").value:null,patience:+$("pat").value,ahead,settle_s:+$("settle").value})});
+ try{const r=await fetch("/decide",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({frames:fs.map(f=>f.url),query:$("query").value.trim(),now,first_t:fs[0].t,history,seen,model:$("model").value,hold_repeats:$("hold").checked,threshold:$("eager").checked?+$("thr").value:null,patience:+$("pat").value,ahead,settle_s:+$("settle").value,line_temp:+$("ltemp").value})});
   const d=await r.json();if(d.error)throw new Error(d.error);
   nDec++;latSum+=d.seconds;
   if(typeof d.seen==="string"){seen.push({t:now,text:d.seen});add("saw",now,d.seen||"(no observation)")}

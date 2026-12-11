@@ -106,6 +106,7 @@ def decide(payload):
     call = lambda **kw: policy(ARGS.adapter).decide.remote(  # noqa: E731
         messages, model=payload.get("model", "ep"), max_tokens=192 if ARGS.check else 128, **kw)
     bar = speak_threshold(payload, row["end"])
+    line_temp = float(payload.get("line_temp") or 0.0)
     out = call(logprobs=bar is not None)
     p = p_interrupt(out.get("logprobs")) if bar is not None else None
     speak, said, _ = parse(out["text"])
@@ -119,12 +120,20 @@ def decide(payload):
     if p is not None and (p >= bar) != speak and not capped:  # the bar overrides the model's own (most likely) answer
         kept = before_decision(out["text"]) if ARGS.see else ""
         if p >= bar:  # silent by itself, but likely enough to speak: have it write the line
-            more = call(prefill=kept + "$interrupt$")
+            more = call(prefill=kept + "$interrupt$", temperature=line_temp)
             out = dict(out, text=more["text"], server_seconds=out["server_seconds"] + more["server_seconds"])
         else:
             out = dict(out, text=kept + "$silent$")
         speak, said, _ = parse(out["text"])
         speak = bool(speak)
+    elif speak and line_temp > 0 and ARGS.see:
+        # The decision stays the most likely one; only the words of the line are sampled. Always taking the most
+        # likely words turns the commonest opener into a tic ("Time to" opens 18% of the lines the model learned
+        # from and opened 51% of the lines it said live).
+        more = call(prefill=before_decision(out["text"]) + "$interrupt$", temperature=line_temp)
+        if parse(more["text"])[1]:
+            out = dict(out, text=more["text"], server_seconds=out["server_seconds"] + more["server_seconds"])
+            said = parse(out["text"])[1]
     # A line the model already said is held back (checked against everything said in this session, not only the
     # last lines the prompt shows), and so is one that restates the line said at the previous decision.
     why = held_line(said, status, row["end"],
@@ -155,7 +164,7 @@ def log_decision(payload, out):
                **{k: out.get(k) for k in ("speak", "line", "held_back", "held_why", "p_speak", "bar", "ahead", "capped",
                                           "seen", "check", "seconds")},
                "threshold": payload.get("threshold"), "patience": payload.get("patience"),
-               "settle_s": payload.get("settle_s")}
+               "settle_s": payload.get("settle_s"), "line_temp": payload.get("line_temp")}
         try:  # the newest frame of this decision, to compare what the camera showed with what the model wrote
             frame = payload["frames"][-1].split(",", 1)[1]
             rec["frame"] = f"demo_frames/{int(rec['wall'] * 10)}.jpg"
