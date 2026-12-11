@@ -41,17 +41,29 @@ does that, a closing line still closes.
 
 How to say it:
 - Lead with the action in most lines. Never start a line with "Time to".
-- When the previous step is still in progress, say the line as what comes after it ("Once that's in, ...", \
-"After that, ...", "Next, ...", or simply the action), a different way each time.
-- When a line repeats an earlier step on the other side or a second time, say that the way a person would \
-("Same on the left: ...", "Once more: ..."), and keep its details.
-- A two-word acknowledgement of what they just finished ("Good.", "That works.") is fine in at most one line in \
-four, and never when the previous step is still in progress.
+- When the previous step is still in progress, say the line as what comes after it, and tie it to the thing they \
+are finishing right now. Word that differently each time.
+- When a line repeats an earlier step on the other side or a second time, say that the way a person would, and \
+keep its details.
+- A line that brings the person back to the task must still say clearly that it is doing so.
 - No opening word may start more than two lines, and lines next to each other never start alike.
-- At most one line in four ends with "!". At most one dash in a line; prefer a comma or a new sentence.
-- Cut flourishes that carry no instruction ("let's get cooking", "nice and neat", "just right").
+- At most one dash in a line; prefer a comma or a new sentence.
+{style}
 
 Answer with JSON only: {{"lines": ["...", ...]}} with exactly {n} strings, in the same order."""
+
+STYLES = {
+    "plain": """- Keep it plain. A two-word acknowledgement of what they just finished is fine in at most one line in four, \
+and never when the previous step is still in progress.
+- At most one line in four ends with "!".
+- Cut flourishes that carry no instruction ("let's get cooking", "nice and neat", "just right").""",
+    "warm": """- Sound encouraging and personal, like a friend who is glad to be helping. About half of the lines carry a \
+little warmth: a short, specific word of praise that names what they just finished, a reassurance, or a friendly \
+aside. Put it at the start of some lines and at the end of others.
+- Never praise a step that is still in progress or not started.
+- Keep the warmth light: at most six extra words in a line, and at most one line in three ends with "!".
+- Cut flourishes that are only filler, but a friendly closing remark may stay.""",
+}
 
 PREVIOUS = {"nothing_pending": "none given yet", "followed": "finished", "underway": "still in progress",
             "moved_on": "skipped, they are on another step", "not_yet": "not started",
@@ -66,13 +78,13 @@ def strip_time_to(line):
     return out[:1].upper() + out[1:]
 
 
-def refused(old, new):
+def refused(old, new, extra=2):
     """Why a rewritten line is not used, or ''. Length and shared content words guard against a changed instruction."""
     if not isinstance(new, str) or not new.strip():
         return "empty"
     if TIME_TO.match(new):
         return "starts with Time to"
-    if len(new.split()) > 1.25 * len(old.split()) + 2:
+    if len(new.split()) > 1.25 * len(old.split()) + extra:
         return "longer"
     a, b = stems(old), stems(new)
     if a and len(a & b) / len(a) < 0.5:
@@ -110,6 +122,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--videos", default="", help="comma-separated video ids: only these")
     ap.add_argument("--rows", default="", help="built training rows, for what the person is doing at each line")
+    ap.add_argument("--style", default="plain", choices=sorted(STYLES))
     ap.add_argument("--model", default="Qwen/Qwen3.8-27B")
     ap.add_argument("--provider", default="nebius")
     ap.add_argument("--workers", type=int, default=8)
@@ -124,12 +137,12 @@ def main():
         listed = "\n".join(
             f"{i + 1}. (t={l['t']:.0f}s) doing: {l['doing'] or 'unknown'} | previous step: "
             f"{PREVIOUS.get(l['status'], 'unknown')}\n   line: {l['old']}" for i, l in enumerate(ep["lines"]))
-        text, _ = router.ask(PROMPT.format(query=ep["query"], lines=listed, n=len(ep["lines"])))
+        text, _ = router.ask(PROMPT.format(query=ep["query"], lines=listed, n=len(ep["lines"]), style=STYLES[a.style]))
         new = (parse_json(text) or {}).get("lines") or []
         if len(new) != len(ep["lines"]):
             new = [None] * len(ep["lines"])
         for l, n in zip(ep["lines"], new):
-            l["kept"] = refused(l["old"], n)
+            l["kept"] = refused(l["old"], n, extra=8 if a.style == "warm" else 2)
             l["new"] = strip_time_to(l["old"]) if l["kept"] else n.strip()
         with lock:
             fh.write(json.dumps(ep, ensure_ascii=False) + "\n")
