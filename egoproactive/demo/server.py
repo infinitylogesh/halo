@@ -57,16 +57,22 @@ def talk_seconds(line):
     return min(6.0, max(3.0, len(line.split()) / 3.0))
 
 
-def held_line(said, check_status, now, history):
+def held_line(said, check_status, now, history, min_step_s=8.0):
     """Why a line the model wants to say is held back, or "". A repeat: it matches a line of this session and adds
     fewer than two new content words (two lines of the same shape about different things are not a repeat). A chase:
     it restates the line said at the previous decision before the user could respond; a line about something else,
-    which follows the user onto another step, goes through."""
+    which follows the user onto another step, goes through. Early: the next step ("followed") sooner than
+    min_step_s after the last line. The model learned from decisions about 8 s apart, so it never saw a step judged
+    followed 2 to 6 s after it was given; asked every 2 s, the round-8 model did that for 12 of 57 lines (round 7:
+    1 of 52), e.g. "let it sit for a minute" and 5 s later "slice it into wedges". The line is asked for again at
+    the next decision, so it comes a few seconds later; corrections and a first line are not delayed."""
     texts = [h["text"] for h in history]
     # Deciding every 2 s, a second line can arrive while the first is still being spoken (three lines in 4.4 s in
     # one session). It is held, not lost: the model is asked again at the next decision.
     if history and now - history[-1]["t"] < talk_seconds(texts[-1]):
         return "talking"
+    if history and check_status == "followed" and now - history[-1]["t"] < min_step_s:
+        return "early"
     if any(is_repeat(said, [p]) and len(stems(said) - stems(p)) < 2 for p in texts):
         return "repeat"
     if check_status is not None and is_chase(check_status, now, history) and already_said(said, texts[-1:]):
@@ -136,8 +142,8 @@ def decide(payload):
             said = parse(out["text"])[1]
     # A line the model already said is held back (checked against everything said in this session, not only the
     # last lines the prompt shows), and so is one that restates the line said at the previous decision.
-    why = held_line(said, status, row["end"],
-                    payload.get("history", [])) if speak and payload.get("hold_repeats", True) else ""
+    why = held_line(said, status, row["end"], payload.get("history", []),
+                    float(payload.get("min_step_s", 8))) if speak and payload.get("hold_repeats", True) else ""
     held = bool(why)
     if held:
         speak = False
@@ -164,7 +170,8 @@ def log_decision(payload, out):
                **{k: out.get(k) for k in ("speak", "line", "held_back", "held_why", "p_speak", "bar", "ahead", "capped",
                                           "seen", "check", "seconds")},
                "threshold": payload.get("threshold"), "patience": payload.get("patience"),
-               "settle_s": payload.get("settle_s"), "line_temp": payload.get("line_temp")}
+               "settle_s": payload.get("settle_s"), "line_temp": payload.get("line_temp"),
+               "min_step_s": payload.get("min_step_s")}
         try:  # the newest frame of this decision, to compare what the camera showed with what the model wrote
             frame = payload["frames"][-1].split(",", 1)[1]
             rec["frame"] = f"demo_frames/{int(rec['wall'] * 10)}.jpg"

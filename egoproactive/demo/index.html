@@ -54,6 +54,7 @@ canvas{display:none}
    <label for="thr" style="margin:0;font-size:13px">speak when P(speak) is at least <b id="thr_v">0.50</b></label><input type="range" id="thr" min="0.15" max="0.6" step="0.01" value="0.5" style="flex:1;min-width:120px">
    <label for="pat" style="margin:0;font-size:13px">lower by <b id="pat_v">0.08</b> per 8 s of silence</label><input type="range" id="pat" min="0" max="0.2" step="0.01" value="0.08" style="flex:1;min-width:100px">
    <label for="ltemp" style="margin:0;font-size:13px">wording</label><select id="ltemp" style="width:auto"><option value="0">steady</option><option value="0.5" selected>a little varied</option><option value="0.7">varied</option><option value="1">loose</option></select>
+   <label for="minstep" style="margin:0;font-size:13px">time to do a step</label><select id="minstep" style="width:auto"><option value="0">none</option><option value="6">6 s</option><option value="8" selected>8 s</option><option value="12">12 s</option></select>
    <label for="settle" style="margin:0;font-size:13px">once a step ahead, wait</label><select id="settle" style="width:auto"><option value="16">16 s</option><option value="24" selected>24 s</option><option value="32">32 s</option><option value="40">40 s</option><option value="100000">until that step is done</option></select>
    <input type="file" id="file" accept="video/*" hidden>
   </div>
@@ -93,13 +94,13 @@ function pick(now){const c=frames.filter(f=>f.t>now-8&&f.t<=now+1e-3);if(c.lengt
 function say(text){if(!$("voice").checked||!("speechSynthesis" in window))return;const u=new SpeechSynthesisUtterance(text);u.rate=1.05;speechSynthesis.speak(u)}
 async function decide(now){busy=true;const fs=pick(now);
  if(fs.length<2){busy=false;return}
- try{const r=await fetch("/decide",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({frames:fs.map(f=>f.url),query:$("query").value.trim(),now,first_t:fs[0].t,history,seen,model:$("model").value,hold_repeats:$("hold").checked,threshold:$("eager").checked?+$("thr").value:null,patience:+$("pat").value,ahead,settle_s:+$("settle").value,line_temp:+$("ltemp").value})});
+ try{const r=await fetch("/decide",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({frames:fs.map(f=>f.url),query:$("query").value.trim(),now,first_t:fs[0].t,history,seen,model:$("model").value,hold_repeats:$("hold").checked,threshold:$("eager").checked?+$("thr").value:null,patience:+$("pat").value,ahead,settle_s:+$("settle").value,line_temp:+$("ltemp").value,min_step_s:+$("minstep").value})});
   const d=await r.json();if(d.error)throw new Error(d.error);
   nDec++;latSum+=d.seconds;
   if(typeof d.seen==="string"){seen.push({t:now,text:d.seen});add("saw",now,d.seen||"(no observation)")}
   if(typeof d.check==="string"&&d.check){add("chk",now,d.check)}
   if(d.speak){nLines++;history.push({t:now,text:d.line});add("model",now,d.line);$("now").className="now";$("now").textContent=d.line;say(d.line)}
-  else if(d.held_back){nHeld++;add("sil",now,"held back ("+(d.held_why==="chase"?"said it a moment ago":d.held_why==="talking"?"still saying the last line":"a repeat")+"): "+d.held_back)}else add("sil",now,d.capped?"silent (already a step ahead of you)":undefined);
+  else if(d.held_back){nHeld++;add("sil",now,"held back ("+(d.held_why==="chase"?"said it a moment ago":d.held_why==="talking"?"still saying the last line":d.held_why==="early"?"giving you time for the last step":"a repeat")+"): "+d.held_back)}else add("sil",now,d.capped?"silent (already a step ahead of you)":undefined);
   if(typeof d.ahead==="number")ahead=d.ahead;
   if(typeof d.p_speak==="number"){const e=$("feed").firstElementChild;if(e){const s=document.createElement("span");s.style.cssText="font-size:11px;opacity:.65;margin-left:8px";s.textContent=`P(speak) ${d.p_speak.toFixed(2)} · bar ${d.bar.toFixed(2)}`;e.appendChild(s)}}
   status(`Last decision at ${fmt(now)} took ${d.seconds.toFixed(1)} s (${d.server_seconds.toFixed(1)} s in the model)`+(skipped?` · ${skipped} ticks skipped while waiting`:""));stats()}
