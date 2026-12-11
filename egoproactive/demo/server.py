@@ -68,15 +68,14 @@ def held_line(said, check_status, now, history):
 CAUGHT_UP = {"followed", "moved_on", "nothing_pending"}
 
 
-def may_push(status, ahead, max_ahead):
+def may_push(status, ahead, silent_s, settle_s):
     """Whether the eagerness bar may make a silent model speak. A line pushed out while its own check says the
     current step is still underway is the NEXT step, so every such line puts the coach one step further ahead of
-    the person. Without a limit the bar, which drops with silence, pushed one out every other decision and the
-    coach reached "you're all set" while the person was still on step three. So: never while the person has not
-    started the pending step, and at most max_ahead of them before a check says they caught up."""
-    if status == "not_yet":
-        return False
-    return status != "underway" or ahead < max_ahead
+    the person. With only the bar, which drops with silence, one came every 16 s and the coach reached "you're
+    all set" while the person was still on step three. One step ahead is what the reference coach does; once
+    there, the next pushed line waits settle_s since the last line unless a check says the person caught up.
+    (In the sessions that felt right the pushed lines came 32 to 40 s apart; in the one that ran away, 16 s.)"""
+    return status != "underway" or ahead < 1 or silent_s >= settle_s
 
 
 def decide(payload):
@@ -104,8 +103,10 @@ def decide(payload):
     speak = bool(speak)
     status = parse_check(out["text"])[0] if ARGS.check else None
     ahead = 0 if status in CAUGHT_UP else int(payload.get("ahead") or 0)
+    said_before = payload.get("history", [])
+    silent_s = row["end"] - said_before[-1]["t"] if said_before else 1e9
     capped = (p is not None and p >= bar and not speak
-              and not may_push(status, ahead, int(payload.get("max_ahead", 1))))
+              and not may_push(status, ahead, silent_s, float(payload.get("settle_s", 24))))
     if p is not None and (p >= bar) != speak and not capped:  # the bar overrides the model's own (most likely) answer
         kept = before_decision(out["text"]) if ARGS.see else ""
         if p >= bar:  # silent by itself, but likely enough to speak: have it write the line
@@ -145,7 +146,7 @@ def log_decision(payload, out):
                **{k: out.get(k) for k in ("speak", "line", "held_back", "held_why", "p_speak", "bar", "ahead", "capped",
                                           "seen", "check", "seconds")},
                "threshold": payload.get("threshold"), "patience": payload.get("patience"),
-               "max_ahead": payload.get("max_ahead")}
+               "settle_s": payload.get("settle_s")}
         try:  # the newest frame of this decision, to compare what the camera showed with what the model wrote
             frame = payload["frames"][-1].split(",", 1)[1]
             rec["frame"] = f"demo_frames/{int(rec['wall'] * 10)}.jpg"
