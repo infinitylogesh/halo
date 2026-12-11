@@ -52,12 +52,21 @@ def speak_threshold(payload, now):
     return max(THRESHOLD_FLOOR, float(payload["threshold"]) - float(payload.get("patience") or 0.0) * silent_for)
 
 
+def talk_seconds(line):
+    """Roughly how long the page's voice needs for a line (about three words a second)."""
+    return min(6.0, max(3.0, len(line.split()) / 3.0))
+
+
 def held_line(said, check_status, now, history):
     """Why a line the model wants to say is held back, or "". A repeat: it matches a line of this session and adds
     fewer than two new content words (two lines of the same shape about different things are not a repeat). A chase:
     it restates the line said at the previous decision before the user could respond; a line about something else,
     which follows the user onto another step, goes through."""
     texts = [h["text"] for h in history]
+    # Deciding every 2 s, a second line can arrive while the first is still being spoken (three lines in 4.4 s in
+    # one session). It is held, not lost: the model is asked again at the next decision.
+    if history and now - history[-1]["t"] < talk_seconds(texts[-1]):
+        return "talking"
     if any(is_repeat(said, [p]) and len(stems(said) - stems(p)) < 2 for p in texts):
         return "repeat"
     if check_status is not None and is_chase(check_status, now, history) and already_said(said, texts[-1:]):
