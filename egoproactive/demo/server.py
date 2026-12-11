@@ -20,7 +20,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from build_rows import (SYSTEM_PROMPT, SYSTEM_PROMPT_CHECK, SYSTEM_PROMPT_FOLLOW, SYSTEM_PROMPT_FOLLOW2,  # noqa: E402
                         SYSTEM_PROMPT_SEE, user_text, user_text_see)
-from eval_policy import is_chase, is_repeat, parse, parse_check, parse_seen  # noqa: E402
+from build_rows import already_said, stems  # noqa: E402
+from eval_policy import before_decision, is_chase, is_repeat, p_interrupt, parse, parse_check, parse_seen  # noqa: E402
 
 ARGS = None
 POLICY = {}
@@ -33,6 +34,34 @@ def policy(adapter):
         extra = {"base_model": ARGS.base_model} if ARGS.base_model else {}
         POLICY[adapter] = modal.Cls.from_name("halo-egoproactive", "Policy")(adapter=adapter, **extra)
     return POLICY[adapter]
+
+
+PATIENCE_S = 8.0   # the eagerness rule counts silence in units of one trained segment
+THRESHOLD_FLOOR = 0.12
+
+
+def speak_threshold(payload, now):
+    """The P(speak) the model must reach at this decision, or None to take its own answer. ``threshold`` is the bar
+    right after a line; ``patience`` lowers it for every further 8 s of silence, so a coach that has said nothing for
+    a while needs less to give the next step."""
+    if payload.get("threshold") is None:
+        return None
+    said = payload.get("history", [])
+    silent_for = max(0.0, (now - said[-1]["t"]) / PATIENCE_S - 1.0) if said else 0.0
+    return max(THRESHOLD_FLOOR, float(payload["threshold"]) - float(payload.get("patience") or 0.0) * silent_for)
+
+
+def held_line(said, check_status, now, history):
+    """Why a line the model wants to say is held back, or "". A repeat: it matches a line of this session and adds
+    fewer than two new content words (two lines of the same shape about different things are not a repeat). A chase:
+    it restates the line said at the previous decision before the user could respond; a line about something else,
+    which follows the user onto another step, goes through."""
+    texts = [h["text"] for h in history]
+    if any(is_repeat(said, [p]) and len(stems(said) - stems(p)) < 2 for p in texts):
+        return "repeat"
+    if check_status is not None and is_chase(check_status, now, history) and already_said(said, texts[-1:]):
+        return "chase"
+    return ""
 
 
 def decide(payload):
@@ -51,19 +80,32 @@ def decide(payload):
          + [{"type": "text", "text": text}]},
     ]
     t0 = time.time()
-    out = policy(ARGS.adapter).decide.remote(messages, model=payload.get("model", "ep"),
-                                             max_tokens=192 if ARGS.check else 128)
+    call = lambda **kw: policy(ARGS.adapter).decide.remote(  # noqa: E731
+        messages, model=payload.get("model", "ep"), max_tokens=192 if ARGS.check else 128, **kw)
+    bar = speak_threshold(payload, row["end"])
+    out = call(logprobs=bar is not None)
+    p = p_interrupt(out.get("logprobs")) if bar is not None else None
     speak, said, _ = parse(out["text"])
     speak = bool(speak)
-    # A line the model already said is held back: checked against everything said in this session, not only the
-    # last lines the prompt shows.
-    held = bool(speak and payload.get("hold_repeats", True) and is_repeat(said, [h["text"] for h in payload.get("history", [])]))
-    # ...and so is a line that chases the one said at the previous decision, before the user could respond
-    if speak and ARGS.check and payload.get("hold_repeats", True):
-        held = held or is_chase(parse_check(out["text"])[0], row["end"], payload.get("history", []))
+    if p is not None and (p >= bar) != speak:  # the eagerness bar overrides the model's own (most likely) answer
+        kept = before_decision(out["text"]) if ARGS.see else ""
+        if p >= bar:  # silent by itself, but likely enough to speak: have it write the line
+            more = call(prefill=kept + "$interrupt$")
+            out = dict(out, text=more["text"], server_seconds=out["server_seconds"] + more["server_seconds"])
+        else:
+            out = dict(out, text=kept + "$silent$")
+        speak, said, _ = parse(out["text"])
+        speak = bool(speak)
+    # A line the model already said is held back (checked against everything said in this session, not only the
+    # last lines the prompt shows), and so is one that restates the line said at the previous decision.
+    why = held_line(said, parse_check(out["text"])[0] if ARGS.check else None, row["end"],
+                    payload.get("history", [])) if speak and payload.get("hold_repeats", True) else ""
+    held = bool(why)
     if held:
         speak = False
-    return {"speak": speak, "line": said if speak else "", "held_back": said if held else "", "raw": out["text"],
+    return {"speak": speak, "line": said if speak else "", "held_back": said if held else "", "held_why": why,
+            "p_speak": None if p is None else round(p, 3), "bar": None if bar is None else round(bar, 3),
+            "raw": out["text"],
             "seen": parse_seen(out["text"]) if ARGS.see else None,
             "check": ": ".join(x for x in parse_check(out["text"]) if x).replace("_", " ") if ARGS.check else None,
             "model": out["model"], "seconds": round(time.time() - t0, 2), "server_seconds": out["server_seconds"],
@@ -78,7 +120,8 @@ def log_decision(payload, out):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         rec = {"wall": round(time.time(), 1), "adapter": ARGS.adapter, "video": payload.get("video"),
                "query": payload.get("query"), "now": payload.get("now"), "history": payload.get("history", [])[-3:],
-               **{k: out.get(k) for k in ("speak", "line", "held_back", "seen", "check", "seconds")}}
+               **{k: out.get(k) for k in ("speak", "line", "held_back", "held_why", "p_speak", "bar", "seen", "check", "seconds")},
+               "threshold": payload.get("threshold"), "patience": payload.get("patience")}
         with open(path, "a") as fh:
             fh.write(json.dumps(rec) + "\n")
     except Exception:  # noqa: BLE001  logging must never break a decision

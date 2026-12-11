@@ -306,6 +306,9 @@ def follow(a):
     by_video = load_rows(a.chunks, a.frames_root, a.split)
     want = a.statuses.split(",")
     labels = [d for d in map(json.loads, open(a.labels)) if d.get("status") in want]
+    if a.ref_speaks:  # only the decisions where the reference coach speaks ("yes") or stays silent ("no")
+        spoken = {(v, r["chunk"]) for v, rows in by_video.items() for r in rows if r["label"]}
+        labels = [d for d in labels if ((d["video_id"], d["chunk"]) in spoken) == (a.ref_speaks == "yes")]
     if a.sample:
         rng = random.Random(0)
         labels = rng.sample(sorted(labels, key=lambda d: (d["video_id"], d["chunk"])), min(a.sample, len(labels)))
@@ -401,6 +404,8 @@ def main():
                    help="first statuses to look at (an own-history not_followed row becomes not_yet in build_rows.py "
                         "unless the user has also left the reference coach's line)")
     f.add_argument("--sample", type=int, default=0, help="this many rows, not all")
+    f.add_argument("--ref_speaks", default="", choices=["", "yes", "no"],
+                   help="only decisions where the reference coach speaks (yes) or is silent (no)")
     f.add_argument("--max_tokens", type=int, default=400)
     sub.choices["label"].add_argument("--limit_videos", type=int, default=0)
     sub.choices["label"].add_argument("--videos", default="", help="a file of video ids, one a line: label only these")

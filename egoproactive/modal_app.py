@@ -170,20 +170,30 @@ class Policy:
         _wait_healthy(self.proc)
 
     @modal.method()
-    def decide(self, messages: list, model: str = ADAPTER_NAME, max_tokens: int = 64, temperature: float = 0.0) -> dict:
+    def decide(self, messages: list, model: str = ADAPTER_NAME, max_tokens: int = 64, temperature: float = 0.0,
+               logprobs: bool = False, prefill: str = "") -> dict:
+        """One answer. ``logprobs`` also returns the per-token alternatives (for P(speak)); ``prefill`` starts the
+        answer with that text and lets the model continue it."""
         import json
         import time
         import urllib.request
 
         served = (self.base_model or BASE_MODEL) if model == "base" or not self.adapter else ADAPTER_NAME
-        body = json.dumps({"model": served, "messages": messages, "max_tokens": max_tokens,
-                           "temperature": temperature}).encode()
+        req = {"model": served, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
+        if logprobs:
+            req.update(logprobs=True, top_logprobs=10)
+        if prefill:
+            req["messages"] = messages + [{"role": "assistant", "content": prefill}]
+            req.update(continue_final_message=True, add_generation_prompt=False)
+        body = json.dumps(req).encode()
         t0 = time.time()
         req = urllib.request.Request("http://localhost:8000/v1/chat/completions", data=body,
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=120) as resp:
             out = json.loads(resp.read())
-        return {"text": out["choices"][0]["message"]["content"] or "", "model": served,
+        choice = out["choices"][0]
+        return {"text": prefill + (choice["message"]["content"] or ""), "model": served,
+                "logprobs": (choice.get("logprobs") or {}).get("content") if logprobs else None,
                 "server_seconds": round(time.time() - t0, 3), "prompt_tokens": out.get("usage", {}).get("prompt_tokens")}
 
     @modal.exit()
