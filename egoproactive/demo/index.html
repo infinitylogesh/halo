@@ -53,6 +53,7 @@ canvas{display:none}
    <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:14px;color:var(--ink)"><input type="checkbox" id="eager" checked>Eagerness</label>
    <label for="thr" style="margin:0;font-size:13px">speak when P(speak) is at least <b id="thr_v">0.40</b></label><input type="range" id="thr" min="0.15" max="0.6" step="0.01" value="0.4" style="flex:1;min-width:120px">
    <label for="pat" style="margin:0;font-size:13px">lower by <b id="pat_v">0.08</b> per 8 s of silence</label><input type="range" id="pat" min="0" max="0.2" step="0.01" value="0.08" style="flex:1;min-width:100px">
+   <label for="amax" style="margin:0;font-size:13px">may run ahead by</label><select id="amax" style="width:auto"><option value="0">0 steps</option><option value="1" selected>1 step</option><option value="2">2 steps</option><option value="99">no limit</option></select>
    <input type="file" id="file" accept="video/*" hidden>
   </div>
   <div class="status" id="status">Pick a source and press Start. The first decision can take a few minutes while the model starts.</div>
@@ -72,7 +73,7 @@ canvas{display:none}
 <script>
 const $=id=>document.getElementById(id), vid=$("vid"), cv=$("cv");
 let videos=[], cur=null, running=false, busy=false, frames=[], history=[], lastTick=-1e9, t0=0, stream=null, capTimer=null, loopTimer=null;
-let nDec=0, nLines=0, latSum=0, refShown=0, skipped=0, startClock=0, nHeld=0, seen=[];
+let nDec=0, nLines=0, latSum=0, refShown=0, skipped=0, startClock=0, nHeld=0, seen=[], ahead=0;
 const fmt=t=>{const m=Math.floor(t/60),s=Math.floor(t%60);return m+":"+String(s).padStart(2,"0")};
 function status(msg,cls){const e=$("status");e.textContent=msg;e.className="status"+(cls?" "+cls:"")}
 function clock(){return cur&&cur.kind==="camera"?(performance.now()-t0)/1000:vid.currentTime}
@@ -91,13 +92,14 @@ function pick(now){const c=frames.filter(f=>f.t>now-8&&f.t<=now+1e-3);if(c.lengt
 function say(text){if(!$("voice").checked||!("speechSynthesis" in window))return;const u=new SpeechSynthesisUtterance(text);u.rate=1.05;speechSynthesis.speak(u)}
 async function decide(now){busy=true;const fs=pick(now);
  if(fs.length<2){busy=false;return}
- try{const r=await fetch("/decide",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({frames:fs.map(f=>f.url),query:$("query").value.trim(),now,first_t:fs[0].t,history,seen,model:$("model").value,hold_repeats:$("hold").checked,threshold:$("eager").checked?+$("thr").value:null,patience:+$("pat").value})});
+ try{const r=await fetch("/decide",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({frames:fs.map(f=>f.url),query:$("query").value.trim(),now,first_t:fs[0].t,history,seen,model:$("model").value,hold_repeats:$("hold").checked,threshold:$("eager").checked?+$("thr").value:null,patience:+$("pat").value,ahead,max_ahead:+$("amax").value})});
   const d=await r.json();if(d.error)throw new Error(d.error);
   nDec++;latSum+=d.seconds;
   if(typeof d.seen==="string"){seen.push({t:now,text:d.seen});add("saw",now,d.seen||"(no observation)")}
   if(typeof d.check==="string"&&d.check){add("chk",now,d.check)}
   if(d.speak){nLines++;history.push({t:now,text:d.line});add("model",now,d.line);$("now").className="now";$("now").textContent=d.line;say(d.line)}
-  else if(d.held_back){nHeld++;add("sil",now,"held back ("+(d.held_why==="chase"?"said it a moment ago":"a repeat")+"): "+d.held_back)}else add("sil",now);
+  else if(d.held_back){nHeld++;add("sil",now,"held back ("+(d.held_why==="chase"?"said it a moment ago":"a repeat")+"): "+d.held_back)}else add("sil",now,d.capped?"waiting for you to finish the step I gave":undefined);
+  if(typeof d.ahead==="number")ahead=d.ahead;
   if(typeof d.p_speak==="number"){const e=$("feed").firstElementChild;if(e){const s=document.createElement("span");s.style.cssText="font-size:11px;opacity:.65;margin-left:8px";s.textContent=`P(speak) ${d.p_speak.toFixed(2)} · bar ${d.bar.toFixed(2)}`;e.appendChild(s)}}
   status(`Last decision at ${fmt(now)} took ${d.seconds.toFixed(1)} s (${d.server_seconds.toFixed(1)} s in the model)`+(skipped?` · ${skipped} ticks skipped while waiting`:""));stats()}
  catch(e){status("Decision failed: "+e.message,"bad")}
@@ -107,7 +109,7 @@ function loop(){if(!running)return;const now=clock(),tick=+$("tick").value;
  if(cur.kind!=="camera"&&(vid.ended)){stop();status("Video finished.");return}
  if(now-lastTick>=tick){if(busy){skipped++}else{lastTick=now;decide(now)}}}
 async function start(){const q=$("query").value.trim();if(!q){status("Enter the user's request first.","bad");$("query").focus();return}
- const v=$("src").value;frames=[];history=[];nDec=nLines=latSum=refShown=skipped=nHeld=0;seen=[];$("feed").innerHTML="";$("now").className="now idle";$("now").textContent="Nothing said yet.";
+ const v=$("src").value;frames=[];history=[];ahead=0;nDec=nLines=latSum=refShown=skipped=nHeld=0;seen=[];$("feed").innerHTML="";$("now").className="now idle";$("now").textContent="Nothing said yet.";
  $("start").disabled=true;status("Starting the model. This takes up to five minutes when it has been idle.","warn");
  try{const w=await (await fetch("/warm",{method:"POST"})).json();if(w.error)throw new Error(w.error)}
  catch(e){status("The model didn't start: "+e.message,"bad");$("start").disabled=false;return}

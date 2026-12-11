@@ -10,6 +10,7 @@ each tick posts 8 frames with the request and the lines said so far. Nothing is 
 """
 
 import argparse
+import base64
 import json
 import os
 import sys
@@ -64,6 +65,20 @@ def held_line(said, check_status, now, history):
     return ""
 
 
+CAUGHT_UP = {"followed", "moved_on", "nothing_pending"}
+
+
+def may_push(status, ahead, max_ahead):
+    """Whether the eagerness bar may make a silent model speak. A line pushed out while its own check says the
+    current step is still underway is the NEXT step, so every such line puts the coach one step further ahead of
+    the person. Without a limit the bar, which drops with silence, pushed one out every other decision and the
+    coach reached "you're all set" while the person was still on step three. So: never while the person has not
+    started the pending step, and at most max_ahead of them before a check says they caught up."""
+    if status == "not_yet":
+        return False
+    return status != "underway" or ahead < max_ahead
+
+
 def decide(payload):
     """payload: frames (JPEG data URLs, oldest first), query, now (s), first_t (s), history [{t, text}], model."""
     frames = payload["frames"][-ARGS.n_frames:]
@@ -87,7 +102,11 @@ def decide(payload):
     p = p_interrupt(out.get("logprobs")) if bar is not None else None
     speak, said, _ = parse(out["text"])
     speak = bool(speak)
-    if p is not None and (p >= bar) != speak:  # the eagerness bar overrides the model's own (most likely) answer
+    status = parse_check(out["text"])[0] if ARGS.check else None
+    ahead = 0 if status in CAUGHT_UP else int(payload.get("ahead") or 0)
+    capped = (p is not None and p >= bar and not speak
+              and not may_push(status, ahead, int(payload.get("max_ahead", 1))))
+    if p is not None and (p >= bar) != speak and not capped:  # the bar overrides the model's own (most likely) answer
         kept = before_decision(out["text"]) if ARGS.see else ""
         if p >= bar:  # silent by itself, but likely enough to speak: have it write the line
             more = call(prefill=kept + "$interrupt$")
@@ -98,12 +117,15 @@ def decide(payload):
         speak = bool(speak)
     # A line the model already said is held back (checked against everything said in this session, not only the
     # last lines the prompt shows), and so is one that restates the line said at the previous decision.
-    why = held_line(said, parse_check(out["text"])[0] if ARGS.check else None, row["end"],
+    why = held_line(said, status, row["end"],
                     payload.get("history", [])) if speak and payload.get("hold_repeats", True) else ""
     held = bool(why)
     if held:
         speak = False
+    if speak and status == "underway":  # the next step, given before this one is finished
+        ahead += 1
     return {"speak": speak, "line": said if speak else "", "held_back": said if held else "", "held_why": why,
+            "ahead": ahead, "capped": capped,
             "p_speak": None if p is None else round(p, 3), "bar": None if bar is None else round(bar, 3),
             "raw": out["text"],
             "seen": parse_seen(out["text"]) if ARGS.see else None,
@@ -120,8 +142,18 @@ def log_decision(payload, out):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         rec = {"wall": round(time.time(), 1), "adapter": ARGS.adapter, "video": payload.get("video"),
                "query": payload.get("query"), "now": payload.get("now"), "history": payload.get("history", [])[-3:],
-               **{k: out.get(k) for k in ("speak", "line", "held_back", "held_why", "p_speak", "bar", "seen", "check", "seconds")},
-               "threshold": payload.get("threshold"), "patience": payload.get("patience")}
+               **{k: out.get(k) for k in ("speak", "line", "held_back", "held_why", "p_speak", "bar", "ahead", "capped",
+                                          "seen", "check", "seconds")},
+               "threshold": payload.get("threshold"), "patience": payload.get("patience"),
+               "max_ahead": payload.get("max_ahead")}
+        try:  # the newest frame of this decision, to compare what the camera showed with what the model wrote
+            frame = payload["frames"][-1].split(",", 1)[1]
+            rec["frame"] = f"demo_frames/{int(rec['wall'] * 10)}.jpg"
+            os.makedirs(os.path.join(os.path.dirname(path), "demo_frames"), exist_ok=True)
+            with open(os.path.join(os.path.dirname(path), rec["frame"]), "wb") as fh:
+                fh.write(base64.b64decode(frame))
+        except Exception:  # noqa: BLE001
+            rec.pop("frame", None)
         with open(path, "a") as fh:
             fh.write(json.dumps(rec) + "\n")
     except Exception:  # noqa: BLE001  logging must never break a decision
