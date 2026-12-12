@@ -65,7 +65,8 @@ def prompt_text(query, now, span, history, line, reverse=False):
 
 
 def parse_verdict(text, is_line):
-    words = (text or "").strip().lower().replace("*", "").split()
+    text = (text or "").split("</think>")[-1]  # a model that thinks in its answer: the verdict follows the thought
+    words = text.strip().lower().replace("*", "").split()
     first = words[0].strip(".:,=-") if words else ""
     allowed = [k for k, _ in (LINE_VERDICTS if is_line else SILENCE_VERDICTS)]
     return first if first in allowed else ""
@@ -80,7 +81,7 @@ def judge_items(items, a, reverse=False):
     """items: {id, query, now, span, history, line, frames (paths)}. Adds verdict and reason; returns the items."""
     import narrate
 
-    router = narrate.Router(a.model, a.provider, "off", 120)
+    router = narrate.Router(a.model, a.provider, a.reasoning, a.max_tokens)
 
     def one(it):
         text, _ = router.ask(image_parts(it["frames"]) + [
@@ -219,6 +220,8 @@ def main():
         p = sub.add_parser(name)
         p.add_argument("--model", default="Qwen/Qwen3.8-27B")
         p.add_argument("--provider", default="nebius")
+        p.add_argument("--reasoning", default="off", help="'off' asks the server for no thinking; '' sends nothing")
+        p.add_argument("--max_tokens", type=int, default=120, help="raise for a model that thinks before it answers")
         p.add_argument("--workers", type=int, default=8)
         p.add_argument("--out", required=True)
     c = sub.choices["controls"]
