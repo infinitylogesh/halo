@@ -2,6 +2,10 @@
 # (scripts/after_training/merge_peft_adapters.py --streaming), a new LoRA on top, one H100.
 # A group is one decision: the prompt (system, 8 frames, the session so far) with several sampled answers and one
 # reward per answer (egoproactive/judge.py). Images sit in the prompt, which every answer of the group shares.
+# Result of round 9 (1,600 groups, reward from the dataset's timing labels, grpo_groups.py): worse than round 8.
+# Dev free-run F1 0.475 at steps 50, 100 and 190 against 0.606; the model writes "underway" at 119 of 168
+# decisions (round 8: 69) and then stays silent, speaking only at each video's first decision. With the
+# eagerness bar and holds: 0.559 / 0.585 / 0.553 against 0.579, inside the interval of +-0.09.
 # Smoke test: --max_steps=10 --save_strategy=no --eval_strategy=no --output_dir=/mnt/halo/checkpoints/smoke-grpo
 # Launch (in the Halo image): halo launch grpo/offline egoproactive/configs/grpo-gemma4-26b-a4b-ep-lora.yaml -n 1
 
