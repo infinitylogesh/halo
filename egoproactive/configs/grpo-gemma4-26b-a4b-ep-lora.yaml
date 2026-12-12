@@ -63,7 +63,8 @@ save_only_model: true
 # --- Logging ---
 logging_steps: 1
 logging_first_step: true
-report_to: none
+report_to: wandb
+run_name: grpo-26b-r9
 
 # --- Data ---
 dataloader_num_workers: 4

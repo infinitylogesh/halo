@@ -31,11 +31,14 @@ image = (
             "TMPDIR": "/mnt/halo/tmp",
             "HALO_DATA_ROOT": "/mnt/halo",
             "HALO_IN_CONTAINER": "1",
+            "WANDB_PROJECT": "halo-egoproactive",
         }
     )
     .add_local_dir(str(HERE), "/workspace/egoproactive", ignore=["__pycache__", "*.pyc", "data", "outputs"])
 )
 volume = modal.Volume.from_name("halo-ep", create_if_missing=True, version=2)
+# Weights & Biases key for runs whose config sets report_to: wandb (modal secret create wandb WANDB_API_KEY=...).
+wandb_secret = modal.Secret.from_name("wandb")
 
 
 def _run(cmd: list[str]) -> int:
@@ -58,7 +61,8 @@ def _resume_flag(config: str, overrides: str) -> list[str]:
     return [f"--resume_from_checkpoint={found[-1]}"] if found else []
 
 
-@app.function(image=image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=8 * 3600, cpu=8, memory=98304)
+@app.function(image=image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=8 * 3600, cpu=8, memory=98304,
+              secrets=[wandb_secret])
 def sft_job(config: str, overrides: str = "", kind: str = "sft") -> int:
     for sub in ("hf", "hf/datasets", "tmp", "checkpoints"):
         (Path("/mnt/halo") / sub).mkdir(parents=True, exist_ok=True)
@@ -71,7 +75,8 @@ def sft_job(config: str, overrides: str = "", kind: str = "sft") -> int:
     return rc
 
 
-@app.function(image=image, volumes={"/mnt/halo": volume}, timeout=2 * 3600, cpu=8, memory=65536)
+@app.function(image=image, volumes={"/mnt/halo": volume}, timeout=2 * 3600, cpu=8, memory=65536,
+              secrets=[wandb_secret])
 def shell_job(command: str) -> int:
     """One shell command in the image with the volume mounted: inspect data, list checkpoints."""
     rc = subprocess.run(command, shell=True, cwd="/workspace").returncode
