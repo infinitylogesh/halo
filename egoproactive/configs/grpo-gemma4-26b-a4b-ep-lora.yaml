@@ -1,0 +1,73 @@
+# Offline GRPO on the round-8 model: Gemma 4 26B-A4B with the round-8 SFT adapter merged in
+# (scripts/after_training/merge_peft_adapters.py --streaming), a new LoRA on top, one H100.
+# A group is one decision: the prompt (system, 8 frames, the session so far) with several sampled answers and one
+# reward per answer (egoproactive/judge.py). Images sit in the prompt, which every answer of the group shares.
+# Smoke test: --max_steps=10 --save_strategy=no --eval_strategy=no --output_dir=/mnt/halo/checkpoints/smoke-grpo
+# Launch (in the Halo image): halo launch grpo/offline egoproactive/configs/grpo-gemma4-26b-a4b-ep-lora.yaml -n 1
+
+# --- Model ---
+model_name_or_path: /mnt/halo/checkpoints/sft-26b-follow-v8-merged
+moe_balancing: none                # Gemma 4 has no auxiliary loss
+expert_parallel_size: 1            # one GPU
+fp32_experts: false                # the experts stay frozen under LoRA
+attn_implementation: sdpa          # Gemma 4 has no flash path
+chat_template: jinja-templates/gemma4/gemma4-chat.jinja
+force_chat_template: true
+
+# --- Dataset: prompt / completions / rewards ---
+dataset:
+- /mnt/halo/data/grpo/ep_grpo_r9.jsonl
+test_size: 0.05
+
+# --- Offline GRPO ---
+loss_type: dapo
+advantage_method: quantile_norm
+kl_beta: 0.0
+initial_min_log_prob: -0.5
+generate_eval_examples: false      # an image run refuses the text-only generation prompts
+
+# --- Sequence budget: an image run drops a group whose prompt is over the cap ---
+max_prompt_length: 6144            # 8 frames x 266 image tokens + the session text
+max_completion_length: 256
+
+# --- LoRA (language model) ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+
+# --- Training ---
+per_device_train_batch_size: 1     # an image run scores one row at a time
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+num_train_epochs: 1.0
+learning_rate: 2.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 10
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/grpo-26b-r9
+save_strategy: steps
+save_steps: 100
+eval_strategy: steps
+eval_steps: 100
+save_total_limit: 2
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 4
+remove_unused_columns: false
+
+# --- Tokens ---
+pad_token: <pad>

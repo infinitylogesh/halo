@@ -59,19 +59,19 @@ def _resume_flag(config: str, overrides: str) -> list[str]:
 
 
 @app.function(image=image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=8 * 3600, cpu=8, memory=98304)
-def sft_job(config: str, overrides: str = "") -> int:
+def sft_job(config: str, overrides: str = "", kind: str = "sft") -> int:
     for sub in ("hf", "hf/datasets", "tmp", "checkpoints"):
         (Path("/mnt/halo") / sub).mkdir(parents=True, exist_ok=True)
     # GPU memory and load every 30 s, to size a run on a bigger model from its first steps
     watch = subprocess.Popen("nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu "
                              "--format=csv,noheader -l 30 | sed -u 's/^/[gpu] /'", shell=True)
-    rc = _run(["halo", "launch", "sft", config, "-n", "1", *shlex.split(overrides), *_resume_flag(config, overrides)])
+    rc = _run(["halo", "launch", kind, config, "-n", "1", *shlex.split(overrides), *_resume_flag(config, overrides)])
     watch.terminate()
     volume.commit()
     return rc
 
 
-@app.function(image=image, volumes={"/mnt/halo": volume}, timeout=1800, cpu=4)
+@app.function(image=image, volumes={"/mnt/halo": volume}, timeout=2 * 3600, cpu=8, memory=65536)
 def shell_job(command: str) -> int:
     """One shell command in the image with the volume mounted: inspect data, list checkpoints."""
     rc = subprocess.run(command, shell=True, cwd="/workspace").returncode
@@ -224,9 +224,30 @@ def evaluate(adapter: str = "", models: str = "base,ep", modes: str = "tf,free",
         print("baselines", json.dumps(next(iter(res.values()))["baselines"]))
 
 
+@app.function(image=vllm_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600, cpu=16, memory=65536)
+def score_job(args: str) -> int:
+    """score.py, the one-command scorer, as the judges run it: `modal run ...::score --args "--data ... --seed 0"`."""
+    return subprocess.run(["python3", "/opt/egoproactive/score.py", *shlex.split(args)]).returncode
+
+
+@app.local_entrypoint()
+def score(args: str):
+    rc = score_job.remote(args)
+    if rc != 0:
+        raise SystemExit(rc)
+
+
 @app.local_entrypoint()
 def sft(config: str, overrides: str = ""):
     rc = sft_job.remote(config, overrides)
+    if rc != 0:
+        raise SystemExit(rc)
+
+
+@app.local_entrypoint()
+def grpo(config: str, overrides: str = ""):
+    """Offline GRPO (halo launch grpo/offline) on one H100."""
+    rc = sft_job.remote(config, overrides, "grpo/offline")
     if rc != 0:
         raise SystemExit(rc)
 
