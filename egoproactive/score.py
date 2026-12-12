@@ -4,7 +4,10 @@
     python egoproactive/score.py --data <dataset> --adapter <adapter> --seed 0  # the trained adapter
 
 ``--data`` and ``--adapter`` are each a local folder or a public HuggingFace repository ID. The data folder holds
-``ep_chunks.jsonl`` (one row per decision, with its split) and ``frames/<video_id>/NNNNN.jpg``. Needs one GPU and
+``ep_chunks.jsonl`` (one row per decision, with its split), ``frames/<video_id>/NNNNN.jpg`` and
+``narrations/<split>.jsonl``. ``--mode tf`` is the benchmark's own protocol (its starter kit's
+run_generate_proactive.py): every decision gets the reference coach's earlier lines as history; ``--mode free``
+gives the model its own earlier lines. Needs one GPU and
 the vLLM build of the Halo image; it uses no token and uploads nothing. Outputs go to ``--out`` (default under
 /tmp, outside the repository).
 """
@@ -22,13 +25,13 @@ BASE_MODEL = "google/gemma-4-26B-A4B-it"
 ADAPTER_NAME = "ep"
 
 
-def resolve(ref: str, repo_type: str) -> str:
+def resolve(ref: str, repo_type: str, patterns=None) -> str:
     """A local folder as it is; anything else is downloaded from the Hub (public, no token)."""
     if os.path.isdir(ref):
         return ref
     from huggingface_hub import snapshot_download
 
-    return snapshot_download(ref, repo_type=repo_type)
+    return snapshot_download(ref, repo_type=repo_type, allow_patterns=patterns)
 
 
 def wait_healthy(proc, port: int, timeout_s: int = 2700) -> None:
@@ -50,17 +53,23 @@ def main() -> int:
     ap.add_argument("--adapter", default="", help="folder or HuggingFace model ID of the LoRA adapter; empty: base")
     ap.add_argument("--base_model", default=BASE_MODEL)
     ap.add_argument("--split", default="eval")
-    ap.add_argument("--mode", default="free", choices=["tf", "free"],
-                    help="free: the model sees its own earlier lines; tf: the reference coach's")
+    ap.add_argument("--mode", default="tf", choices=["tf", "free"],
+                    help="tf: the reference coach's earlier lines as history (the benchmark's protocol); free: its own")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--limit_videos", type=int, default=0, help="score only the first N videos (a quick check)")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--out", default="/tmp/egoproactive_score")
     a = ap.parse_args()
 
-    data = resolve(a.data, "dataset")
+    # Only the frames of the split's videos are downloaded (the whole set is 3.5 GB).
+    meta = resolve(a.data, "dataset", ["ep_chunks.jsonl", "narrations/*"])
+    vids = sorted({r["video_id"] for r in map(json.loads, open(os.path.join(meta, "ep_chunks.jsonl")))
+                   if r["split"] == a.split})
+    if a.limit_videos:
+        vids = vids[: a.limit_videos]
+    data = resolve(a.data, "dataset", ["ep_chunks.jsonl", "narrations/*"] + [f"frames/{v}/*" for v in vids])
     frames = os.path.join(data, "frames")
-    for v in os.listdir(frames):  # eval_policy.py scores a video only when its frames are marked complete
+    for v in vids:  # eval_policy.py scores a video only when its frames are marked complete
         Path(frames, v, ".done").touch()
     adapter = resolve(a.adapter, "model") if a.adapter else ""
     serve = ["vllm", "serve", a.base_model, "--port", str(a.port), "--max-model-len", "8192",
@@ -77,6 +86,8 @@ def main() -> int:
                "--model", ADAPTER_NAME if adapter else a.base_model, "--mode", a.mode, "--seed", str(a.seed),
                "--split", a.split, "--chunks", os.path.join(data, "ep_chunks.jsonl"), "--frames_root", frames,
                "--done", "--max_tokens", "192", "--out", prefix]
+        if a.mode == "tf":  # what was seen at the earlier decisions comes from the released narrations
+            cmd += ["--narrations", os.path.join(data, "narrations", f"{a.split}.jsonl")]
         if a.limit_videos:
             cmd += ["--limit_videos", str(a.limit_videos)]
         rc = subprocess.run(cmd).returncode

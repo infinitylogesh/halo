@@ -1,0 +1,47 @@
+{
+ "judge": "nebius: zai-org/GLM-5.4",
+ "runs": {
+  "eval_ep_free_s0": {
+   "timing_f1": 0.6031,
+   "timing_f1_norepeat": 0.5697,
+   "step_f1": 0.0405,
+   "step_f1_partial": 0.2571,
+   "step_f1_window": 0.07,
+   "lines": 357,
+   "reference_lines": 483,
+   "lines_at_reference_decisions": 245,
+   "same_at_decision": 17,
+   "same_or_partial_at_decision": 108,
+   "reference_lines_delivered_window": 29,
+   "unjudged": 0
+  },
+  "eval_ep_free_s1": {
+   "timing_f1": 0.6103,
+   "timing_f1_norepeat": 0.5812,
+   "step_f1": 0.0399,
+   "step_f1_partial": 0.2512,
+   "step_f1_window": 0.0647,
+   "lines": 369,
+   "reference_lines": 483,
+   "lines_at_reference_decisions": 254,
+   "same_at_decision": 17,
+   "same_or_partial_at_decision": 107,
+   "reference_lines_delivered_window": 28,
+   "unjudged": 0
+  },
+  "eval_ep_free_s2": {
+   "timing_f1": 0.6215,
+   "timing_f1_norepeat": 0.591,
+   "step_f1": 0.0425,
+   "step_f1_partial": 0.2453,
+   "step_f1_window": 0.0697,
+   "lines": 365,
+   "reference_lines": 483,
+   "lines_at_reference_decisions": 257,
+   "same_at_decision": 18,
+   "same_or_partial_at_decision": 104,
+   "reference_lines_delivered_window": 30,
+   "unjudged": 0
+  }
+ }
+}

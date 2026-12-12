@@ -1,0 +1,90 @@
+{
+ "macro_f1": 0.6773,
+ "macro_f1_window": 0.7006,
+ "speak_rate": 0.4208,
+ "precision": 0.7661,
+ "recall": 0.5901,
+ "macro_f1_ci95": [
+  0.6432,
+  0.711
+ ],
+ "macro_f1_window_ci95": [
+  0.6721,
+  0.73
+ ],
+ "lines_per_min": 2.387,
+ "repeat_rate": 0.0914,
+ "malformed": 0,
+ "suppressed": 0,
+ "no_observation": 0,
+ "checks": {
+  "all_done": {
+   "n": 6,
+   "speaks": 0.0
+  },
+  "followed": {
+   "n": 284,
+   "speaks": 0.817
+  },
+  "not_followed": {
+   "n": 28,
+   "speaks": 1.0
+  },
+  "not_yet": {
+   "n": 14,
+   "speaks": 0.071
+  },
+  "nothing_pending": {
+   "n": 60,
+   "speaks": 1.0
+  },
+  "underway": {
+   "n": 492,
+   "speaks": 0.104
+  }
+ },
+ "n": 884,
+ "videos": 60,
+ "label_speak_rate": 0.5464,
+ "macro_f1_Arts and Crafts": 0.6371,
+ "macro_f1_Chef": 0.6713,
+ "macro_f1_Handyman": 0.693,
+ "macro_f1_Tutorial": 0.7024,
+ "no_probability": 0,
+ "auc": 0.7633,
+ "best_threshold": 0.42,
+ "macro_f1_best_threshold": 0.6909,
+ "speak_rate_best_threshold": 0.4819,
+ "baselines": {
+  "always_speak": {
+   "macro_f1": 0.3533,
+   "macro_f1_window": 0.3533,
+   "speak_rate": 1.0,
+   "precision": 0.5464,
+   "recall": 1.0
+  },
+  "always_silent": {
+   "macro_f1": 0.3121,
+   "macro_f1_window": 0.3121,
+   "speak_rate": 0.0,
+   "precision": 0.0,
+   "recall": 0.0
+  },
+  "every_other": {
+   "macro_f1": 0.5145,
+   "macro_f1_window": 0.7484,
+   "speak_rate": 0.5057,
+   "precision": 0.5615,
+   "recall": 0.5197
+  }
+ },
+ "model": "ep",
+ "mode": "tf",
+ "split": "eval",
+ "seed": 1,
+ "temperature": 0.0,
+ "threshold": null,
+ "wall_seconds": 71.4,
+ "mean_latency_s": 2.112,
+ "mean_prompt_tokens": 2799.7
+}
