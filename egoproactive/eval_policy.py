@@ -121,6 +121,27 @@ class Client:
                 time.sleep(2 * (attempt + 1))
         raise RuntimeError(f"request failed after retries: {err}")
 
+    def sample(self, messages, seed, n, temperature, prefill=None):
+        """n answers drawn at ``temperature`` in one request (for groups of answers to one decision)."""
+        req = {"model": self.model, "messages": messages, "temperature": temperature, "max_tokens": self.max_tokens,
+               "seed": seed, "n": n}
+        if prefill:
+            req["messages"] = messages + [{"role": "assistant", "content": prefill}]
+            req.update(continue_final_message=True, add_generation_prompt=False)
+        body = json.dumps(req).encode()
+        err = None
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(self.url, data=body, headers=self.headers), timeout=300) as resp:
+                    out = json.loads(resp.read())
+                with self.lock:
+                    self.calls += 1
+                return [(prefill or "") + (c["message"]["content"] or "") for c in out["choices"]]
+            except Exception as e:  # noqa: BLE001
+                err = e
+                time.sleep(2 * (attempt + 1))
+        raise RuntimeError(f"request failed after retries: {err}")
+
 
 def _kind(line):
     """Which decision a partly written line can still become: 'int', 'sil', 'both' or None."""
@@ -337,6 +358,11 @@ def main():
     ap.add_argument("--max_history", type=int, default=50,
                     help="earlier lines shown; match what the model was trained with (round 1: 4)")
     ap.add_argument("--limit_videos", type=int, default=0)
+    ap.add_argument("--videos_file", default="", help="score only the video ids listed in this file, one a line")
+    ap.add_argument("--sample_groups", type=int, default=0,
+                    help="free mode: at every decision also draw this many answers at --sample_temp and one with the "
+                         "opposite decision, and keep the prompt, for offline GRPO groups (grpo_groups.py)")
+    ap.add_argument("--sample_temp", type=float, default=1.0)
     ap.add_argument("--workers", type=int, default=32)
     ap.add_argument("--suppress_repeats", action="store_true",
                     help="free mode: a line that repeats one of the model's own earlier lines is held back (silence)")
@@ -357,6 +383,9 @@ def main():
     for r in rows:
         by_video.setdefault(r["video_id"], []).append(r)
     vids = sorted(by_video)[: a.limit_videos] if a.limit_videos else sorted(by_video)
+    if a.videos_file:
+        wanted = {ln.strip() for ln in open(a.videos_file) if ln.strip()}
+        vids = [v for v in vids if v in wanted]
     for v in vids:
         by_video[v].sort(key=lambda r: r["chunk"])
     if not vids:
@@ -427,6 +456,18 @@ def main():
                     text = kept + "$silent$"
             rec = record(r, text, hist)
             rec["p_interrupt"] = None if p is None else round(p, 4)
+            if a.sample_groups:
+                # The greedy answer decides how the session goes on; the others are what else the model could have
+                # answered here. One of them has the opposite decision, written by the model after the same
+                # observation and check, so every group can compare speaking with staying silent.
+                cands = [{"src": "greedy", "text": text}]
+                cands += [{"src": "sample", "text": t} for t in client.sample(request, a.seed, a.sample_groups, a.sample_temp)]
+                kept = before_decision(text) if a.see else ""
+                if parse(text)[0]:
+                    cands.append({"src": "forced", "text": kept + "$silent$"})
+                elif not any(parse(c["text"])[0] for c in cands):
+                    cands.append({"src": "forced", "text": client.sample(request, a.seed, 1, 0.7, prefill=kept + "$interrupt$")[0]})
+                rec["prompt"], rec["cands"] = row["messages"][:-1], cands
             if a.swap_last_line:
                 rec["swapped"] = swapped
             if a.see:
