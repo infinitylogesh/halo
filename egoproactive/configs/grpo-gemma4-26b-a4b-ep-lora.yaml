@@ -48,6 +48,7 @@ num_train_epochs: 1.0
 learning_rate: 5.0e-05
 lr_scheduler_type: cosine
 warmup_steps: 10
+gradient_checkpointing: true        # without it the backward pass ran out of the H100's 80 GB at step 4
 gradient_checkpointing_kwargs:
   use_reentrant: false
 
