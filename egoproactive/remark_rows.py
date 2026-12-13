@@ -25,8 +25,10 @@ def main():
     ap.add_argument("--plain", action="store_true", help="only swap the system prompt")
     ap.add_argument("--filler_share", type=float, default=0.5, help="share of moved-on rows that open with their filler")
     ap.add_argument("--repeat", type=int, default=2, help="write a silent row with a remark this many times")
+    ap.add_argument("--repeat_kinds", default="", help="per kind, in place of --repeat: tip=5,encourage=5,filler=1")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
+    per_kind = {k: int(v) for k, v in (x.split("=") for x in a.repeat_kinds.split(",") if x)}
     kept = {}
     if not a.plain:
         kept = {(d["video_id"], d["chunk"]): d for d in map(json.loads, open(a.checked)) if d.get("status") == "keep"}
@@ -41,7 +43,7 @@ def main():
             head, _, decision = last["text"].rpartition("\n")
             if decision == "$silent$":
                 last["text"] = f"{head}\n$silent$\n$remark${remark}"
-                r["remark_kind"], times = d["kind"], a.repeat
+                r["remark_kind"], times = d["kind"], per_kind.get(d["kind"], a.repeat)
                 n["remark:" + d["kind"]] += 1
             elif decision.startswith("$interrupt$") and d["kind"] == "filler" and r.get("check_status") == "moved_on":
                 h = int(hashlib.md5(f"{r['video_id']}:{r['chunk']}".encode()).hexdigest(), 16) % 1000
