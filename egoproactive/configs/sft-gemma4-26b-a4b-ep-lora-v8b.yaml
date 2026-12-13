@@ -2,6 +2,10 @@
 # in place of round 5's (200 videos), and two fixes to their targets (own_targets.py): a target whose step the
 # session gave in the last 30 s becomes silence, and where the model sampled the same step in its own words its
 # line is the target. The reference-history rows are round 8's, unchanged.
+# Result (dev, 12 videos, 168 decisions; round 8 in brackets): teacher-forced F1 0.641 (0.653), AUC 0.716 (0.696);
+# free run F1 0.595 (0.606) with 9 repeated lines of 78 (23 of 76); free run with the threshold and the repeat hold
+# 0.546 (0.579). Timing is unchanged within the interval (hit 47, missed 37 in both free runs); it repeats less
+# without a hold. 4,940 own-history rows; 45 targets became silence, 107 took the model's own wording.
 # Round 8: the round-7 rows with the coach's lines reworded by a teacher (rewrite_lines.py: no "Time to" opener,
 # few dashes and exclamation marks, a little praise only after a finished step) and an "all done" check on a silent
 # decision after the reference coach's final line. Prompt: SYSTEM_PROMPT_DONE.
