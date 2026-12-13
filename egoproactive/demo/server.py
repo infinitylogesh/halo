@@ -175,8 +175,21 @@ def decide(payload):
         ahead += 1
     remark, remark_held = "", ""
     if ARGS.remark and not speak and not held and out["text"] == first_text:
-        remark, remark_held = held_remark(parse_remark(first_text), row["end"], payload.get("history", []),
-                                          payload.get("remarks", []), float(payload.get("remark_gap_s", 6)))
+        hist, remarks, gap = payload.get("history", []), payload.get("remarks", []), float(payload.get("remark_gap_s", 6))
+        cand = parse_remark(first_text)
+        # The remark bar. After a silence "no remark" is nearly always the likelier ending (round 9b gives a remark
+        # 17% while a step is underway and wrote none in 168 most-likely answers), so the most likely answer hides
+        # what the model learned. Here its own chance decides: one ending is drawn at temperature 1, and if that
+        # ending is a remark, the model writes its most likely remark. Not asked while a remark could not be said.
+        if not cand and payload.get("remark_draw", True) and held_remark("x", row["end"], hist, [dict(r, text="") for r in remarks], gap)[0]:
+            kept = before_decision(first_text) + "$silent$"
+            drawn = call(prefill=kept, temperature=1.0)
+            extra = drawn["server_seconds"]
+            if parse_remark(drawn["text"]):
+                more = call(prefill=kept + "\n$remark$")
+                cand, extra = parse_remark(more["text"]), extra + more["server_seconds"]
+            out = dict(out, server_seconds=out["server_seconds"] + extra)
+        remark, remark_held = held_remark(cand, row["end"], hist, remarks, gap)
     return {"speak": speak, "line": said if speak else "", "held_back": said if held else "", "held_why": why,
             "ahead": ahead, "capped": capped, "remark": remark, "remark_held": remark_held,
             "p_speak": None if p is None else round(p, 3), "bar": None if bar is None else round(bar, 3),
