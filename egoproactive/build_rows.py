@@ -77,6 +77,19 @@ SYSTEM_PROMPT_DONE = SYSTEM_PROMPT_FOLLOW.replace(
     "pending.").replace("not followed | nothing pending>", "not followed | all done | nothing pending>")
 assert SYSTEM_PROMPT_DONE.count("all done") == 2
 
+# Round 9 (remark_rows.py): a silent answer may carry a fourth line, a short remark. The decision line is unchanged,
+# so everything that scores or thresholds it reads a remark as silence.
+SYSTEM_PROMPT_REMARK = SYSTEM_PROMPT_DONE.replace(
+    "Do not repeat a step that is done or underway.\n",
+    "Do not repeat a step that is done or underway. If they have moved on to a step that is a valid part of the "
+    "task, you may first tell them that it is fine. When you stay silent you may add a fourth line, a remark of a "
+    "few words, only when there is something specific and useful to say about what the user is doing right now: a "
+    "tip, a caution, how it is going, praise for a step they just finished, or that a different valid step is fine. "
+    "A remark never gives the next step.\n").replace(
+    "$silent$ or $interrupt$<your sentence>", "$silent$ or $interrupt$<your sentence>\n"
+    "and, only after $silent$ and only when it is worth saying:\n$remark$<a few words>")
+assert "$remark$" in SYSTEM_PROMPT_REMARK and "fourth line" in SYSTEM_PROMPT_REMARK
+
 # Round 8: every status starts with its own word. "not yet" and "not followed" shared their first word, so their
 # probability pooled there and "moved on" was never written.
 SYSTEM_PROMPT_FOLLOW2 = (

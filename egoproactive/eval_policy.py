@@ -340,6 +340,8 @@ def main():
     ap.add_argument("--follow", action="store_true",
                     help="the round-7 prompt: --check with a \"moved on\" status, where the model follows the user "
                          "onto the step they chose")
+    ap.add_argument("--remark", action="store_true",
+                    help="the round-9 prompt: a silent answer may add a $remark$ line (scored as silence)")
     ap.add_argument("--done", action="store_true",
                     help="the round-8 prompt (round 7 plus an \"all done\" check); implies --check")
     ap.add_argument("--follow2", action="store_true",
@@ -404,6 +406,7 @@ def main():
     narr = {}
     if a.see and a.narrations:
         narr = {(d["video_id"], d["chunk"]): d["narration"] for d in map(json.loads, open(a.narrations))}
+    a.done = a.done or a.remark
     a.check = a.check or a.follow or a.follow2 or a.done
     if a.follow:
         build_rows.CHECK_PROMPT = build_rows.SYSTEM_PROMPT_FOLLOW
@@ -411,6 +414,8 @@ def main():
         build_rows.CHECK_PROMPT = build_rows.SYSTEM_PROMPT_FOLLOW2
     if a.done:
         build_rows.CHECK_PROMPT = build_rows.SYSTEM_PROMPT_DONE
+    if a.remark:
+        build_rows.CHECK_PROMPT = build_rows.SYSTEM_PROMPT_REMARK
     a.see = a.see or a.check
     check_labels = {}
     if a.check_labels:
