@@ -340,6 +340,9 @@ def main():
     ap.add_argument("--follow", action="store_true",
                     help="the round-7 prompt: --check with a \"moved on\" status, where the model follows the user "
                          "onto the step they chose")
+    ap.add_argument("--force_remark", type=int, default=0,
+                    help="at a silent decision with no remark: sample this many endings to estimate how likely a "
+                         "remark is, and have the model write one")
     ap.add_argument("--remark", action="store_true",
                     help="the round-9 prompt: a silent answer may add a $remark$ line (scored as silence)")
     ap.add_argument("--done", action="store_true",
@@ -473,6 +476,15 @@ def main():
                 elif not any(parse(c["text"])[0] for c in cands):
                     cands.append({"src": "forced", "text": client.sample(request, a.seed, 1, 0.7, prefill=kept + "$interrupt$")[0]})
                 rec["prompt"], rec["cands"] = row["messages"][:-1], cands
+            if a.force_remark and not rec["pred"] and "$remark$" not in text:
+                # How likely a remark is after this silence (the share of sampled continuations that write one), and
+                # the remark the model writes when it is made to: greedy decoding shows neither while "no remark"
+                # is the likelier ending.
+                kept = (before_decision(text) if a.see else "") + "$silent$"
+                drawn = client.sample(request, a.seed, a.force_remark, 1.0, prefill=kept)
+                rec["remark_p"] = round(sum("$remark$" in t for t in drawn) / len(drawn), 3)
+                forced = client.chat(request, seed=a.seed, prefill=kept + "\n$remark$")[0]
+                rec["remark_forced"] = forced.split("$remark$")[-1].strip().split("\n")[0][:160]
             if a.swap_last_line:
                 rec["swapped"] = swapped
             if a.see:
