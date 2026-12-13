@@ -4,7 +4,8 @@ each coach line shown under it and spoken aloud at the second the demo loop said
     python egoproactive/demo/render_demo.py --video V.mp4 --replay V.ep.jsonl --query "How do I ...?" \
         --label "Gemma 4 26B, fine-tuned" --out V.demo.mp4
 
-The voice is macOS `say`; pass --voice "" to render captions only. Nothing is retimed: a caption appears at the
+The voice is macOS `say`, or pre-made files with --audio_dir DIR (DIR/0.wav is the first spoken line, DIR/1.wav
+the second, ...; any text-to-speech can make them). Pass --voice "" with no --audio_dir to render captions only. Nothing is retimed: a caption appears at the
 line's own t and stays until the voice has finished (at least --min_show seconds) or the next line starts.
 """
 
@@ -53,6 +54,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--voice", default="Samantha")
     ap.add_argument("--rate", type=int, default=185)
+    ap.add_argument("--audio_dir", default="", help="one spoken file per line, named by its index")
     ap.add_argument("--min_show", type=float, default=4.0)
     ap.add_argument("--source_volume", type=float, default=0.25)
     a = ap.parse_args()
@@ -70,13 +72,16 @@ def main():
         inputs = ["-i", a.video, "-i", f"{tmp}/top.png", "-i", f"{tmp}/idle.png"]
         graph = [f"[0:v]scale={w}:-2,pad={w}:ih+{top_h + cap_h}:0:{top_h}:color=white[v0]",
                  "[v0][1:v]overlay=0:0[v1]", f"[v1][2:v]overlay=0:H-{cap_h}[b]"]
-        last, voices, n = "b", [], 3
+        last, clips, n = "b", [], 3
         for i, r in enumerate(said):
             spoken = 0.0
-            if a.voice:
-                subprocess.run(["say", "-v", a.voice, "-r", str(a.rate), "-o", f"{tmp}/s{i}.aiff", r["line"]],
-                               check=True)
-                spoken = duration(f"{tmp}/s{i}.aiff")
+            if a.audio_dir:
+                clips.append(os.path.join(a.audio_dir, f"{i}.wav"))
+            elif a.voice:
+                clips.append(f"{tmp}/s{i}.aiff")
+                subprocess.run(["say", "-v", a.voice, "-r", str(a.rate), "-o", clips[-1], r["line"]], check=True)
+            if clips:
+                spoken = duration(clips[-1])
             until = min(max(r["t"] + max(a.min_show, spoken + 0.6), 0), said[i + 1]["t"] if i + 1 < len(said) else end)
             panel(w, cap_h, [f"coach  {int(r['t'] // 60)}:{int(r['t'] % 60):02d}", r["line"]], [18, 28],
                   [ACCENT, INK]).save(f"{tmp}/c{i}.png")
@@ -87,9 +92,9 @@ def main():
         if has_audio:
             graph.append(f"[0:a]volume={a.source_volume}[src]")
             mix.append("[src]")
-        if a.voice:
+        if clips:
             for i, r in enumerate(said):
-                inputs += ["-i", f"{tmp}/s{i}.aiff"]
+                inputs += ["-i", clips[i]]
                 ms = int(r["t"] * 1000)
                 graph.append(f"[{n}:a]adelay={ms}|{ms}[a{i}]")
                 mix.append(f"[a{i}]")
