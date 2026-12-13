@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from build_rows import (SYSTEM_PROMPT, SYSTEM_PROMPT_CHECK, SYSTEM_PROMPT_DONE, SYSTEM_PROMPT_FOLLOW, SYSTEM_PROMPT_FOLLOW2,  # noqa: E402
+from build_rows import (SYSTEM_PROMPT, SYSTEM_PROMPT_CHECK, SYSTEM_PROMPT_DONE, SYSTEM_PROMPT_REMARK, SYSTEM_PROMPT_FOLLOW, SYSTEM_PROMPT_FOLLOW2,  # noqa: E402
                         SYSTEM_PROMPT_SEE, user_text, user_text_see)
 from build_rows import already_said, stems  # noqa: E402
 from eval_policy import before_decision, is_chase, is_repeat, p_interrupt, parse, parse_check, parse_seen  # noqa: E402
@@ -80,6 +80,29 @@ def held_line(said, check_status, now, history, min_step_s=8.0):
     return ""
 
 
+def parse_remark(text):
+    """The remark of a silent answer: its $remark$ line, if it comes after the $silent$ decision."""
+    lines = [ln.strip() for ln in (text or "").strip().split("\n") if ln.strip()]
+    if len(lines) >= 2 and lines[-2] == "$silent$" and lines[-1].startswith("$remark$"):
+        return lines[-1][len("$remark$"):].strip()[:120]
+    return ""
+
+
+def held_remark(remark, now, history, remarks, gap_s=10.0):
+    """(remark to say, remark held back). A remark waits while a line is still being spoken, comes no sooner than
+    gap_s after the last remark, and is said once: asked every 2 s, the model writes the same one again while the
+    scene holds."""
+    if not remark:
+        return "", ""
+    if history and now - history[-1]["t"] < talk_seconds(history[-1]["text"]):
+        return "", remark
+    if remarks and now - remarks[-1]["t"] < gap_s:
+        return "", remark
+    if is_repeat(remark, [r["text"] for r in remarks]):
+        return "", remark
+    return remark, ""
+
+
 CAUGHT_UP = {"followed", "moved_on", "nothing_pending", "all_done"}
 
 
@@ -104,16 +127,17 @@ def decide(payload):
     else:
         text = user_text(row, payload.get("history", [])[-ARGS.max_history:], first_t)
     messages = [
-        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT_DONE if ARGS.done else SYSTEM_PROMPT_FOLLOW2 if ARGS.follow2 else SYSTEM_PROMPT_FOLLOW if ARGS.follow else SYSTEM_PROMPT_CHECK if ARGS.check else SYSTEM_PROMPT_SEE if ARGS.see else SYSTEM_PROMPT}]},
+        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT_REMARK if ARGS.remark else SYSTEM_PROMPT_DONE if ARGS.done else SYSTEM_PROMPT_FOLLOW2 if ARGS.follow2 else SYSTEM_PROMPT_FOLLOW if ARGS.follow else SYSTEM_PROMPT_CHECK if ARGS.check else SYSTEM_PROMPT_SEE if ARGS.see else SYSTEM_PROMPT}]},
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": f}} for f in frames]
          + [{"type": "text", "text": text}]},
     ]
     t0 = time.time()
     call = lambda **kw: policy(ARGS.adapter).decide.remote(  # noqa: E731
-        messages, model=payload.get("model", "ep"), max_tokens=192 if ARGS.check else 128, **kw)
+        messages, model=payload.get("model", "ep"), max_tokens=224 if ARGS.remark else 192 if ARGS.check else 128, **kw)
     bar = speak_threshold(payload, row["end"])
     line_temp = float(payload.get("line_temp") or 0.0)
     out = call(logprobs=bar is not None)
+    first_text = out["text"]  # a remark is read from the model's own answer, never from one the bar rewrote
     p = p_interrupt(out.get("logprobs")) if bar is not None else None
     speak, said, _ = parse(out["text"])
     speak = bool(speak)
@@ -149,8 +173,12 @@ def decide(payload):
         speak = False
     if speak and status == "underway":  # the next step, given before this one is finished
         ahead += 1
+    remark, remark_held = "", ""
+    if ARGS.remark and not speak and not held and out["text"] == first_text:
+        remark, remark_held = held_remark(parse_remark(first_text), row["end"], payload.get("history", []),
+                                          payload.get("remarks", []), float(payload.get("remark_gap_s", 10)))
     return {"speak": speak, "line": said if speak else "", "held_back": said if held else "", "held_why": why,
-            "ahead": ahead, "capped": capped,
+            "ahead": ahead, "capped": capped, "remark": remark, "remark_held": remark_held,
             "p_speak": None if p is None else round(p, 3), "bar": None if bar is None else round(bar, 3),
             "raw": out["text"],
             "seen": parse_seen(out["text"]) if ARGS.see else None,
@@ -168,7 +196,7 @@ def log_decision(payload, out):
         rec = {"wall": round(time.time(), 1), "adapter": ARGS.adapter, "video": payload.get("video"),
                "query": payload.get("query"), "now": payload.get("now"), "history": payload.get("history", [])[-3:],
                **{k: out.get(k) for k in ("speak", "line", "held_back", "held_why", "p_speak", "bar", "ahead", "capped",
-                                          "seen", "check", "seconds")},
+                                          "seen", "check", "seconds", "remark", "remark_held")},
                "threshold": payload.get("threshold"), "patience": payload.get("patience"),
                "settle_s": payload.get("settle_s"), "line_temp": payload.get("line_temp"),
                "min_step_s": payload.get("min_step_s")}
@@ -287,6 +315,7 @@ def main():
     ap.add_argument("--max_history", type=int, default=50, help="earlier lines shown (round 1 was trained with 4)")
     ap.add_argument("--follow", action="store_true", help="the round-7 prompt (a \"moved on\" check); implies --check")
     ap.add_argument("--done", action="store_true", help="the round-8 prompt (an \"all done\" check); implies --check")
+    ap.add_argument("--remark", action="store_true", help="the round-9 prompt (a silent answer may add a short remark); implies --done")
     ap.add_argument("--follow2", action="store_true", help="the round-8 prompt (statuses waiting, off task); implies --check")
     ap.add_argument("--base_model", default="", help="the model the adapter was trained on, when it is not the E4B")
     ap.add_argument("--see", action="store_true", help="the adapter writes $see$<what it sees> before deciding (round 3)")
@@ -297,6 +326,7 @@ def main():
     ap.add_argument("--key", default="")
     ap.add_argument("--https_port", type=int, default=8443)
     ARGS = ap.parse_args()
+    ARGS.done = ARGS.done or ARGS.remark
     ARGS.check = ARGS.check or ARGS.follow or ARGS.follow2 or ARGS.done
     ARGS.see = ARGS.see or ARGS.check
     print(f"demo on http://localhost:{ARGS.port}  (adapter: {ARGS.adapter or 'none, base model only'})", flush=True)
