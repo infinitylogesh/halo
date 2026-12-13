@@ -88,7 +88,7 @@ def parse_remark(text):
     return ""
 
 
-def held_remark(remark, now, history, remarks, gap_s=10.0):
+def held_remark(remark, now, history, remarks, gap_s=6.0):
     """(remark to say, remark held back). A remark waits while a line is still being spoken, comes no sooner than
     gap_s after the last remark, and is said once: asked every 2 s, the model writes the same one again while the
     scene holds."""
@@ -176,7 +176,7 @@ def decide(payload):
     remark, remark_held = "", ""
     if ARGS.remark and not speak and not held and out["text"] == first_text:
         remark, remark_held = held_remark(parse_remark(first_text), row["end"], payload.get("history", []),
-                                          payload.get("remarks", []), float(payload.get("remark_gap_s", 10)))
+                                          payload.get("remarks", []), float(payload.get("remark_gap_s", 6)))
     return {"speak": speak, "line": said if speak else "", "held_back": said if held else "", "held_why": why,
             "ahead": ahead, "capped": capped, "remark": remark, "remark_held": remark_held,
             "p_speak": None if p is None else round(p, 3), "bar": None if bar is None else round(bar, 3),
