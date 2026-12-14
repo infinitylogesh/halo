@@ -39,7 +39,7 @@ videos, 884 decisions, temperature 0, 8 frames per decision at 720x960, max 192 
 ## How to reproduce
 
 ```bash
-python egoproactive/score.py --data ambient-intelligence-labs/egoproactive-coach-r8 --adapter ambient-intelligence-labs/egoproactive-coach-26b-a4b-lora --mode free --seed 0
+python egoproactive/score.py --data infinitylogesh/egoproactive-coach-r8 --adapter infinitylogesh/egoproactive-coach-26b-a4b-lora --mode free --seed 0
 ```
 
 Drop `--adapter` to score the base Gemma 4 26B-A4B. One GPU (measured on H100), the vLLM build of the Halo image, no token.
@@ -51,7 +51,7 @@ Training: `halo launch sft egoproactive/configs/sft-gemma4-26b-a4b-ep-lora-v8.ya
 - Kyutai's MIRAGE ([blog](https://kyutai.org/blog/2026-12-08-mirage/), [code](https://github.com/kyutai-labs/mirage)): ideas only, no code or data: scoring the exact moment, an explicit speak/silent token, narrate-then-respond data, history kept as text.
 - `google/gemma-4-26B-A4B-it`, the base model.
 
-Writeup: https://huggingface.co/spaces/ambient-intelligence-labs/egoproactive-coach
+Writeup: https://huggingface.co/spaces/infinitylogesh/egoproactive-coach
 
 ## Limits
 

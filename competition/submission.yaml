@@ -55,7 +55,7 @@ base_commit: "f46dfdbb0bd1217101ed308fd449485d0602d01e"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: "python egoproactive/score.py --data ambient-intelligence-labs/egoproactive-coach-r8 --adapter ambient-intelligence-labs/egoproactive-coach-26b-a4b-lora --mode free --seed 0"       # ONE command that reproduces your result
+  command: "python egoproactive/score.py --data infinitylogesh/egoproactive-coach-r8 --adapter infinitylogesh/egoproactive-coach-26b-a4b-lora --mode free --seed 0"       # ONE command that reproduces your result
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "H100"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
@@ -103,15 +103,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: "https://huggingface.co/ambient-intelligence-labs/egoproactive-coach-26b-a4b-lora"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/infinitylogesh/egoproactive-coach-26b-a4b-lora"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
   recipe: "egoproactive/configs/sft-gemma4-26b-a4b-ep-lora-v8.yaml"            # path of the Halo config you trained with
   command: "halo launch sft egoproactive/configs/sft-gemma4-26b-a4b-ep-lora-v8.yaml -n 1 --save_steps=100 --eval_steps=250 --max_steps=544"           # the training command you ran. Its seed goes in result.seed.
-  dataset: "https://huggingface.co/datasets/ambient-intelligence-labs/egoproactive-coach-r8"           # where your FULL training dataset is, on HuggingFace
+  dataset: "https://huggingface.co/datasets/infinitylogesh/egoproactive-coach-r8"           # where your FULL training dataset is, on HuggingFace
   dataset_code: "egoproactive/build_rows.py"      # path of the code that generated it
   generated_with: ["openrouter: qwen/qwen4-35b-a3b", "openrouter: google/gemini-4-hydrogen", "nebius: Qwen/Qwen3.8-27B"]    # models that generated the data, each as "<service>: <model>"
-  eval_command: "python egoproactive/score.py --data ambient-intelligence-labs/egoproactive-coach-r8 --mode free --seed 0 [--adapter ambient-intelligence-labs/egoproactive-coach-26b-a4b-lora]"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: "https://huggingface.co/datasets/ambient-intelligence-labs/egoproactive-coach-r8 (split eval in ep_chunks.jsonl: 60 videos, 884 decisions)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  eval_command: "python egoproactive/score.py --data infinitylogesh/egoproactive-coach-r8 --mode free --seed 0 [--adapter infinitylogesh/egoproactive-coach-26b-a4b-lora]"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "https://huggingface.co/datasets/infinitylogesh/egoproactive-coach-r8 (split eval in ep_chunks.jsonl: 60 videos, 884 decisions)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -122,7 +122,7 @@ finetune:
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
   used: "Modal: every Halo training run on one H100, every vLLM evaluation, the merge job and the live demo model server. Nebius Token Factory: Qwen/Qwen3.8-27B for second-look check labels and rewording the coach lines, zai-org/GLM-5.4 as line-content judge. OpenRouter: qwen/qwen4-35b-a3b for see sentences and check labels from frames, google/gemini-4-hydrogen as blind judge and remark teacher."          # which partner platforms you used, and for what
-  url: "https://huggingface.co/spaces/ambient-intelligence-labs/egoproactive-coach"           # where to look at what you built, for example a demo
+  url: "https://huggingface.co/spaces/infinitylogesh/egoproactive-coach"           # where to look at what you built, for example a demo
   video: ""
 
 # ------------------------------------------------------------------------------------------------------------
@@ -151,7 +151,7 @@ final_review: true
 #      for example trajectories.tar.gz.
 trajectories: []
 builds_on: ["facebook/wearable-ai (egoproactive part) and its paper Plan, Watch, Recover (arXiv 2606.04970): the videos and reference coach lines", "Kyutai MIRAGE (https://kyutai.org/blog/2026-12-08-mirage/, https://github.com/kyutai-labs/mirage): strict timing windows, an explicit speak/silent token, narrate-then-respond data, history kept as text", "google/gemma-4-26B-A4B-it: the base model"]       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: "https://huggingface.co/spaces/ambient-intelligence-labs/egoproactive-coach"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+writeup: "https://huggingface.co/spaces/infinitylogesh/egoproactive-coach"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
