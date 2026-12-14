@@ -70,8 +70,11 @@ def main() -> int:
         vids = vids[: a.limit_videos]
     data = resolve(a.data, "dataset", ["ep_chunks.jsonl", "narrations/*"] + [f"frames/{v}/*" for v in vids])
     frames = os.path.join(data, "frames")
-    for v in vids:  # eval_policy.py scores a video only when its frames are marked complete
-        Path(frames, v, ".done").touch()
+    for v in vids:  # eval_policy.py reads a video's frame rate and count from its .done file (frames are 2 per second)
+        done = Path(frames, v, ".done")
+        if not done.exists() or not done.read_text().strip():
+            n = len(list(Path(frames, v).glob("*.jpg")))
+            done.write_text(json.dumps({"fps": 2.0, "size": 960, "n_frames": n}))
     adapter = resolve(a.adapter, "model") if a.adapter else ""
     serve = ["vllm", "serve", a.base_model, "--port", str(a.port), "--max-model-len", "8192",
              "--limit-mm-per-prompt", '{"image": 16}', "--gpu-memory-utilization", "0.90"]
