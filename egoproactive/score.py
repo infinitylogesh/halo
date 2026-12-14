@@ -73,7 +73,7 @@ def main() -> int:
     for v in vids:  # eval_policy.py reads a video's frame rate and count from its .done file (frames are 2 per second)
         done = Path(frames, v, ".done")
         if not done.exists() or not done.read_text().strip():
-            n = len(list(Path(frames, v).glob("*.jpg")))
+            n = 1 + max(int(f.stem) for f in Path(frames, v).glob("*.jpg"))  # the set holds only the frames the eval reads
             done.write_text(json.dumps({"fps": 2.0, "size": 960, "n_frames": n}))
     adapter = resolve(a.adapter, "model") if a.adapter else ""
     serve = ["vllm", "serve", a.base_model, "--port", str(a.port), "--max-model-len", "8192",
