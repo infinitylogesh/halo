@@ -55,7 +55,7 @@ base_commit: "f46dfdbb0bd1217101ed308fd449485d0602d01e"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: "python egoproactive/score.py --data infinitylogesh/egoproactive-coach-r8 --adapter infinitylogesh/gemma-4-26b-a4b-egoproactive-coach --mode free --seed 0"       # ONE command that reproduces your result
+  command: "python egoproactive/score.py --data ambient-intelligence-labs/egoproactive-coach-r8 --base_model ambient-intelligence-labs/egoproactive-coach-26b-a4b --mode free --seed 0"       # ONE command that reproduces your result
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "H100"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
@@ -103,15 +103,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: "https://huggingface.co/infinitylogesh/gemma-4-26b-a4b-egoproactive-coach"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/ambient-intelligence-labs/egoproactive-coach-26b-a4b"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
   recipe: "egoproactive/configs/sft-gemma4-26b-a4b-ep-lora-v8.yaml"            # path of the Halo config you trained with
   command: "halo launch sft egoproactive/configs/sft-gemma4-26b-a4b-ep-lora-v8.yaml -n 1 --save_steps=100 --eval_steps=250 --max_steps=544"           # the training command you ran. Its seed goes in result.seed.
-  dataset: "https://huggingface.co/datasets/infinitylogesh/egoproactive-coach-r8"           # where your FULL training dataset is, on HuggingFace
+  dataset: "https://huggingface.co/datasets/ambient-intelligence-labs/egoproactive-coach-r8"           # where your FULL training dataset is, on HuggingFace
   dataset_code: "egoproactive/build_rows.py"      # path of the code that generated it
   generated_with: ["openrouter: qwen/qwen4-35b-a3b", "openrouter: google/gemini-4-hydrogen", "nebius: Qwen/Qwen3.8-27B"]    # models that generated the data, each as "<service>: <model>"
-  eval_command: "python egoproactive/score.py --data infinitylogesh/egoproactive-coach-r8 --mode free --seed 0 [--adapter infinitylogesh/gemma-4-26b-a4b-egoproactive-coach]"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: "https://huggingface.co/datasets/infinitylogesh/egoproactive-coach-r8 (split eval in ep_chunks.jsonl: 60 videos, 884 decisions)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  eval_command: "python egoproactive/score.py --data ambient-intelligence-labs/egoproactive-coach-r8 --mode free --seed 0 [--base_model ambient-intelligence-labs/egoproactive-coach-26b-a4b]"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "https://huggingface.co/datasets/ambient-intelligence-labs/egoproactive-coach-r8 (split eval in ep_chunks.jsonl: 60 videos, 884 decisions)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -158,7 +158,7 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # a "Platforms used" section.
 artifacts: ["egoproactive/results/r8_headline"]       # paths with logs, traces or profiles
 agents: [{name: "Claude Code", model: "claude-fable-5-2"}, {name: "Claude Code", model: "claude-opus-5-5"}]  # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "The submitted adapter is round 8. The branch also holds later experiments (rounds 9 and 9b: short remarks during silences) and a live streaming demo (egoproactive/demo); they are not part of the headline result."           # free form: anything else the judges should know
+notes: "The submitted model is round 8: its LoRA adapter merged into the base weights (egoproactive/merge.py); the headline was measured with the adapter served by vLLM before the merge. The branch also holds later experiments (rounds 9 and 9b: short remarks during silences) and a live streaming demo (egoproactive/demo); they are not part of the headline result."           # free form: anything else the judges should know
 limitations: "Scores only when to speak; in a free run the spoken line names the same step as the reference coach in a small share of cases. The model sometimes misnames objects. Trained and tested on one source of videos (EgoProactive); the train/dev/eval split by video is our own, since the source releases all 700 videos as one set. Reworded lines and check labels are model-written and were not reviewed one by one. Data is CC-BY-NC-4.0."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.

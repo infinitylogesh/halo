@@ -2,6 +2,7 @@
 
     python egoproactive/score.py --data <dataset> --seed 0                      # the base model
     python egoproactive/score.py --data <dataset> --adapter <adapter> --seed 0  # the trained adapter
+    python egoproactive/score.py --data <dataset> --base_model <merged> --seed 0  # merged weights (merge.py)
 
 ``--data`` and ``--adapter`` are each a local folder or a public HuggingFace repository ID. The data folder holds
 ``ep_chunks.jsonl`` (one row per decision, with its split), ``frames/<video_id>/NNNNN.jpg`` and

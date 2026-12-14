@@ -39,10 +39,10 @@ videos, 884 decisions, temperature 0, 8 frames per decision at 720x960, max 192 
 ## How to reproduce
 
 ```bash
-python egoproactive/score.py --data infinitylogesh/egoproactive-coach-r8 --adapter infinitylogesh/gemma-4-26b-a4b-egoproactive-coach --mode free --seed 0
+python egoproactive/score.py --data ambient-intelligence-labs/egoproactive-coach-r8 --base_model ambient-intelligence-labs/egoproactive-coach-26b-a4b --mode free --seed 0
 ```
 
-Drop `--adapter` to score the base model. One GPU (measured on H100), the vLLM build of the Halo image, no token.
+Drop `--base_model` to score the base Gemma 4 26B-A4B. One GPU (measured on H100), the vLLM build of the Halo image, no token.
 Training: `halo launch sft egoproactive/configs/sft-gemma4-26b-a4b-ep-lora-v8.yaml -n 1 --save_steps=100 --eval_steps=250 --max_steps=544`.
 
 ## What it builds on

@@ -84,6 +84,36 @@ def shell_job(command: str) -> int:
     return rc
 
 
+@app.function(image=image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600, cpu=16, memory=131072,
+              secrets=[modal.Secret.from_name("huggingface-secret")])
+def merge_job(adapter: str, out: str, repo: str = "", base_model: str = "google/gemma-4-26B-A4B-it") -> int:
+    """merge.py on the volume, then (with ``repo``) upload the merged folder to that HuggingFace model repo."""
+    import os
+
+    print("HF token variables set:", [k for k in os.environ if "HF" in k or "HUGGING" in k], flush=True)
+    if not Path(out, "config.json").exists():
+        rc = _run(["python", "/workspace/egoproactive/merge.py", "--adapter", adapter, "--out", out,
+                   "--base_model", base_model])
+        volume.commit()
+        if rc != 0:
+            return rc
+    if repo:
+        from huggingface_hub import HfApi
+
+        api = HfApi()
+        api.create_repo(repo, repo_type="model", private=True, exist_ok=True)
+        api.upload_folder(repo_id=repo, folder_path=out, repo_type="model", commit_message="Merged weights")
+        print("uploaded to", repo, flush=True)
+    return 0
+
+
+@app.local_entrypoint()
+def merge(adapter: str, out: str, repo: str = ""):
+    rc = merge_job.remote(adapter, out, repo)
+    if rc != 0:
+        raise SystemExit(rc)
+
+
 # --- Serving and scoring: one vLLM server answers for the base model and for the adapter -------------------------
 
 VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.1"
