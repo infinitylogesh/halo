@@ -112,7 +112,7 @@ finetune:
   generated_with: ["openrouter: qwen/qwen4-35b-a3b", "openrouter: google/gemini-4-hydrogen", "nebius: Qwen/Qwen3.8-27B"]    # models that generated the data, each as "<service>: <model>"
   eval_command: "python egoproactive/score.py --data infinitylogesh/egoproactive-coach-r8 --mode free --seed 0 [--adapter infinitylogesh/egoproactive-coach-26b-a4b-lora]"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
   eval_data: "https://huggingface.co/datasets/infinitylogesh/egoproactive-coach-r8 (split eval in ep_chunks.jsonl: 60 videos, 884 decisions)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  post: "https://x.com/logesh_umapathi/status/2132380785311436923"              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
